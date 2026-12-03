@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–5 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3 and 6.1–6.3 are complete). Next, Step 6.4. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3 and 6.1–6.4 are complete). Next, Step 7.1. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -473,17 +473,17 @@ Files (also edited: `unit_of_work.go` for `AfterCommit`, with its test in `unit_
 - Behaviour tests come with Step 6.4
 
 #### Step 6.4: Pipeline tests
-Files: `bank_fixture_test.go`, `pipeline_test.go`
-- [ ] Shared fixture domain (`package tarodomain_test`): a small bank (account aggregate, `OpenAccount` and `Deposit`) and a harness that wires the local provider, a strong bus with a read model, a failing-on-demand eventual bus, both pipelines and the dispatcher
-- [ ] A forced conflict is retried and then succeeds, in both modes; giving up after 3 retries; a domain error isn't retried
-- [ ] Strong mode: a failing projection rolls back the events, the projection's own write and the idempotency record, and the same command runs once the projection recovers
-- [ ] A duplicate command ID is a no-op in both modes
-- [ ] Eventual mode: the append survives a failing bus, and the result still reports the stored events. Simulate a commit failure after append and retry; the handler runs once (P3).
-- [ ] A duplicate returns the original result, including the first attempt's events (P5).
-- [ ] A two-step strong saga finishes in one dispatch; same-unit reads see the first versioned save (P18).
-- [ ] Replay the three `NestedStrong` counterexamples, each of which fails without its fix (P15–P17).
-- [ ] A consistency override routes a command to the other pipeline; an unknown command has no handler; `DispatchAll` with and without `continueOnError`
-- [ ] Mutations (no unit of work in strong mode; no idempotency check) each fail tests
+Files (also edited: `tarotest/cases.go`, which takes the step's twelve cases out of the pending list): `bank_fixture_test.go`, `pipeline_test.go`
+- [x] Shared fixture domain (`package tarodomain_test`): a small bank (account aggregate, `OpenAccount` and `Deposit`) and a harness that wires the local provider, a strong bus with a read model, a failing-on-demand eventual bus, both pipelines and the dispatcher. The read model's write is a processed-event mark in the provider's database, so it commits with the command; a hand-written two-step saga stands in for Phase 7's; an idempotency wrapper hides a check, or fails or crashes a mark. A conflict is a rival save of the same account between the attempt's load and its save
+- [x] A forced conflict is retried and then succeeds, in both modes; giving up after 3 retries; a domain error isn't retried (`pipeline.retry-on-conflict`, `pipeline.no-retry-on-domain-error`)
+- [x] Strong mode: a failing projection rolls back the events, the projection's own write and the idempotency record, and the same command runs once the projection recovers (`pipeline.strong-all-or-nothing`)
+- [x] A duplicate command ID is a no-op in both modes (`pipeline.repeat-answers-duplicate`); a mark that loses the race rolls back and answers duplicate (`pipeline.mark-race-is-duplicate`). The local database runs one unit at a time, so the race is staged by hiding the second run's check, as if it checked before the first run committed
+- [x] Eventual mode: the append survives a failing bus, and the result still reports the stored events; nothing is sent inside the unit or for a rolled-back attempt (`pipeline.eventual-publish-after-commit`); a failed mark leaves no append (`pipeline.eventual-one-write`). `replay.p3-crash-between-append-and-mark` runs its three variants, a crash being a panic in the bus (after the commit) or in the mark (before it); the handler runs once. Its catch-up pass waits for Step 8.1
+- [x] A duplicate returns the original result, including the first attempt's events (`replay.p5-retry-after-lost-answer`)
+- [x] A two-step strong saga finishes in one dispatch; same-unit reads see the first versioned save (P18)
+- [x] The three `NestedStrong` scenarios as contract cases (`pipeline.nested-joins-unit-of-work`, `pipeline.nested-conflict-reruns-outer`, `pipeline.nested-mark-in-unit`; P15–P17). Their replay cases (`replay.p15`–`p17`, and `p18`) stay pending for Step 8.7, with the real saga handler
+- [x] A consistency override routes a command to the other pipeline; an unknown command has no handler; `DispatchAll` with and without `continueOnError`
+- [x] Mutations (no unit of work in strong mode; no idempotency check) each fail tests
 
 ### Phase 7: Projections and sagas (§12, §13, §17)
 

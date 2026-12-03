@@ -237,13 +237,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"6.4": {
-		"pipeline.strong-all-or-nothing", "pipeline.eventual-one-write", "pipeline.eventual-publish-after-commit",
-		"pipeline.mark-race-is-duplicate", "pipeline.repeat-answers-duplicate", "pipeline.retry-on-conflict",
-		"pipeline.no-retry-on-domain-error", "pipeline.nested-joins-unit-of-work", "pipeline.nested-conflict-reruns-outer",
-		"pipeline.nested-mark-in-unit",
-		"replay.p3-crash-between-append-and-mark", "replay.p5-retry-after-lost-answer",
-	},
 	"7.3": {
 		"ids.saga-command-vector", "ids.compensation-command-vector", "ids.late-step-command-vector",
 		"ids.saga-command-id-replaced",
