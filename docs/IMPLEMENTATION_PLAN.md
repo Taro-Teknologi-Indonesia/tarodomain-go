@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.18 are complete). Next, continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18 and 5.1 are complete). Next, Step 5.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -421,11 +421,11 @@ Files (also edited: `tarotest/run.go`, which adds the suite to `Suites()`; `taro
 
 #### Step 5.1: Event registry and upcasters
 Files: `event_registry.go`, `event_registry_test.go`
-- [ ] `RegisterEvent[E](registry)` at the event's version. A pointer type is `INVALID_CONFIGURATION`; a second registration of the same name is `DUPLICATE_EVENT_REGISTRATION`, naming both Go types
-- [ ] `RegisterUpcaster(name, from, to, func(json.RawMessage) (json.RawMessage, error))`, in any order relative to `RegisterEvent`. Upcasters apply one step at a time up to the registered version; a gap, or a stored version newer than the registered one, is `EVENT_VERSION_MISMATCH`. An upcaster from `v` to `v`, a second one from the same version, or one that would close a loop is `INVALID_CONFIGURATION`
-- [ ] `Deserialize(SerializedEvent) (DomainEvent, error)`: an unknown type is `UNKNOWN_EVENT_TYPE`, and a JSON failure is `SERIALIZATION_ERROR`
-- [ ] `Knows(name, version)`, `RegisteredVersion(name)` and `Names()` (alphabetical). Safe for concurrent reads after build
-- [ ] Tests: the v1.0.0 → v1.1.0 → v1.2.0 chain (upcasters registered out of order), a missing step, a newer stored version, an unknown type, a JSON failure (also after an upcaster), an upcaster error, a duplicate, invalid upcasters
+- [x] `RegisterEvent[E](registry)` at the event's version. A pointer or interface type, an empty name or an empty version is `INVALID_CONFIGURATION`; a second registration of the same name is `DUPLICATE_EVENT_REGISTRATION`, naming both Go types
+- [x] `RegisterUpcaster(name, from, to, Upcaster)`, where `Upcaster` is `func(json.RawMessage) (json.RawMessage, error)`, in any order relative to `RegisterEvent`. Upcasters apply one step at a time up to the registered version, and stop there even if the chain goes on; a gap, or a stored version newer than the registered one, is `EVENT_VERSION_MISMATCH`. An upcaster from `v` to `v`, a second one from the same version, one that would close a loop, a nil function or an empty argument is `INVALID_CONFIGURATION`
+- [x] `Deserialize(SerializedEvent) (DomainEvent, error)`: an unknown type is `UNKNOWN_EVENT_TYPE`, and a JSON failure or an upcaster's error is `SERIALIZATION_ERROR` (the upcaster's error stays the cause)
+- [x] `Knows(name, version)` (an empty version matches any), `RegisteredVersion(name)` and `Names()` (alphabetical). Safe for concurrent reads after build
+- [x] Tests: the v1.0.0 → v1.1.0 → v1.2.0 chain (upcasters registered out of order), a missing step, a newer stored version, an unknown type, a JSON failure (also after an upcaster), an upcaster error, a duplicate, invalid upcasters
 
 #### Step 5.2: EventStore wrapper
 Files: `event_store.go`, `event_store_test.go`
