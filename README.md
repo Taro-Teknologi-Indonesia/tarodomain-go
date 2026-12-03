@@ -32,9 +32,9 @@ Every tool (Go, and later Node.js and wrangler) runs in a dev container; nothing
 ```sh
 git clone --recurse-submodules <this repo>   # or, after a plain clone: git submodule update --init
 ./dev                  # a shell in the dev container
-./dev make check       # gofmt, vet, staticcheck, tests with the race detector, the js/wasm build
-./dev make test        # tests only
-./dev make fmt         # gofmt -w
+make check             # gofmt, vet, staticcheck, tests with the race detector, the js/wasm build
+make test              # tests only
+make fmt               # gofmt -w
 ```
 
 The module's minimum Go version is 1.24.

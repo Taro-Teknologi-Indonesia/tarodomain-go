@@ -19,7 +19,7 @@ Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and
 - [ ] `staticcheck ./...`
 - [ ] `go test -race ./...`
 - [ ] `GOOS=js GOARCH=wasm go build ./...`, so everything that runs on Cloudflare Workers still builds for it (Step 0.4)
-- [ ] The five commands above pass in every module of the repo: `./dev make check` runs them, inside the dev container, in each directory that has a `go.mod`
+- [ ] The five commands above pass in every module of the repo: `make check` runs them, inside the dev container (from the host it runs itself there through `./dev`), in each directory that has a `go.mod`
 - [ ] Every new exported identifier has a doc comment
 - [ ] The root module's `go.mod` still has no `require` line
 - [ ] The step's boxes are ticked here
@@ -175,7 +175,7 @@ Files: `Dockerfile.dev`, `compose.yaml`, `dev`, `README.md`
 
 #### Step 0.4: Tooling and CI
 Files: `Makefile`, `.editorconfig`, `.github/workflows/ci.yml`, `README.md`
-- [x] `make check`: `gofmt -l`, `go vet`, `staticcheck`, `go test -race` and `GOOS=js GOARCH=wasm go build ./...`, in every directory that has a `go.mod`. Nested modules added later are picked up without editing the Makefile. It is run as `./dev make check`; `make` on the host is not required
+- [x] `make check`: `gofmt -l`, `go vet`, `staticcheck`, `go test -race` and `GOOS=js GOARCH=wasm go build ./...`, in every directory that has a `go.mod`. Nested modules added later are picked up without editing the Makefile. On the host, where there is no Go, each target runs itself again in the dev container through `./dev`, so `make check` works from either side
 - [x] `make test` (tests only) and `make fmt`
 - [x] `.editorconfig`: tabs for Go, LF line endings
 - [x] CI: checkout with submodules, build the dev image (with layer caching), run `make check` in it. A second job runs the tests on the oldest supported Go (1.24) by overriding the image's Go version build argument (staticcheck is built in its own stage on the newest Go, because 2026.2.2 doesn't build on 1.24)
