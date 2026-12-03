@@ -239,15 +239,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 var pendingSteps = map[string][]string{
 	"4.16": {
 		"envelope.invalid-ids-rejected", "envelope.context-enriches-events", "envelope.nested-scope-restores-context",
-		"event-store.append-and-load-stream", "event-store.stale-append-conflicts", "event-store.new-stream-race-conflicts",
-		"event-store.positions-follow-versions", "event-store.load-all-by-position", "event-store.load-stream-after-event",
-		"event-store.load-by-correlation-id", "event-store.subscriptions",
-		"snapshot-store.save-upserts", "snapshot-store.load-latest-and-at-version", "snapshot-store.delete-before",
-		"saga-store.new-saga-version-1", "saga-store.new-saga-exists-conflicts", "saga-store.stale-save-conflicts",
-		"saga-store.save-bumps-version", "saga-store.complete-and-fail-bump-version", "saga-store.compensations-round-trip",
-		"saga-store.load-timed-out", "saga-store.load-by-status-ordered",
-		"processed-events.mark-idempotent", "processed-events.delete-by-handler",
-		"command-idempotency.result-stored", "command-idempotency.first-result-kept", "command-idempotency.delete-old",
 		"dead-letters.write-and-read", "dead-letters.ids-never-reused",
 		"unit-of-work.commit-atomic", "unit-of-work.rollback-discards", "unit-of-work.nested-begin-joins",
 		"unit-of-work.reads-own-writes",

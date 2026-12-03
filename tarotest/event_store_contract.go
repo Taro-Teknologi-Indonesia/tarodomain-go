@@ -76,7 +76,7 @@ func EventStoreContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("a stale expected version conflicts", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+	each("event-store.stale-append-conflicts", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
 		sid := newStream("Account")
 		_, err := s.AppendToStream(ctx, sid, events(1, 2), 0)
 		must(t, err)
@@ -94,12 +94,15 @@ func EventStoreContract(t T, newProvider Factory) {
 		if e.Context["streamId"] != sid || e.Context["expectedVersion"] != int64(0) || e.Context["actualVersion"] != int64(2) {
 			t.Errorf("context = %v", e.Context)
 		}
+		if e.Category != tarodomain.CategoryConcurrency || !e.Retryable() {
+			t.Errorf("category = %v, retryable = %v", e.Category, e.Retryable())
+		}
 		if got := all(t, ctx, s, tarodomain.UUID{}); !sameInts(got, []int{1, 2}) {
 			t.Errorf("a conflict changed the store: %v", got)
 		}
 	})
 
-	each("of two racing appends exactly one wins", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+	each("event-store.new-stream-race-conflicts", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
 		sid := newStream("Account")
 		const racers = 4
 		errs := make([]error, racers)
@@ -185,10 +188,13 @@ func EventStoreContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("events round-trip unchanged", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+	each("event-store.append-and-load-stream", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
 		sid := newStream("Account")
-		want := []tarodomain.SerializedEvent{fullEvent(eventID(1), 1), plainEvent(eventID(2), 2)}
-		_, err := s.AppendToStream(ctx, sid, want, 0)
+		// Event IDs deliberately sort against version order.
+		want := []tarodomain.SerializedEvent{fullEvent(eventID(3), 1), plainEvent(eventID(2), 2), fullEvent(eventID(1), 3)}
+		_, err := s.AppendToStream(ctx, sid, want[:2], 0)
+		must(t, err)
+		_, err = s.AppendToStream(ctx, sid, want[2:], 2)
 		must(t, err)
 		got, err := s.LoadStream(ctx, sid, 0, 0)
 		must(t, err)
@@ -200,9 +206,15 @@ func EventStoreContract(t T, newProvider Factory) {
 				t.Errorf("event %d differs in %s", i, why)
 			}
 		}
+		// From a given version, still with every field.
+		got, err = s.LoadStream(ctx, sid, 1, 0)
+		must(t, err)
+		if len(got) != 2 || sameEvent(want[1], got[0]) != "" || sameEvent(want[2], got[1]) != "" {
+			t.Errorf("after version 1 = %v", numbers(got))
+		}
 		viaAll, err := s.LoadAll(ctx, tarodomain.UUID{}, 0)
 		must(t, err)
-		if len(viaAll) != 2 || sameEvent(want[0], viaAll[0]) != "" {
+		if len(viaAll) != 3 || sameEvent(want[0], viaAll[0]) != "" {
 			t.Errorf("LoadAll returns the event differently")
 		}
 	})
@@ -236,16 +248,22 @@ func EventStoreContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("cross-stream reads follow append order", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
-		a1, a2, o := newStream("Account"), newStream("Account"), newStream("Order")
-		// IDs are deliberately out of append order.
+	// threeStreams appends to two Account streams and an Order stream, with
+	// IDs deliberately out of append order: 9 (a1), 5 (o), 2 and 7 (a2).
+	threeStreams := func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) (a1, a2, o string) {
+		t.Helper()
+		a1, a2, o = newStream("Account"), newStream("Account"), newStream("Order")
 		_, err := s.AppendToStream(ctx, a1, events(9), 0)
 		must(t, err)
 		_, err = s.AppendToStream(ctx, o, events(5), 0)
 		must(t, err)
 		_, err = s.AppendToStream(ctx, a2, events(2, 7), 0)
 		must(t, err)
+		return a1, a2, o
+	}
 
+	each("event-store.load-all-by-position", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+		threeStreams(t, ctx, s)
 		if got := all(t, ctx, s, tarodomain.UUID{}); !sameInts(got, []int{9, 5, 2, 7}) {
 			t.Errorf("$all = %v", got)
 		}
@@ -255,35 +273,95 @@ func EventStoreContract(t T, newProvider Factory) {
 		if got := all(t, ctx, s, eventID(2)); !sameInts(got, []int{7}) {
 			t.Errorf("$all after 2 = %v", got)
 		}
+		if got := all(t, ctx, s, eventID(7)); len(got) != 0 {
+			t.Errorf("$all after the last = %v", got)
+		}
 		limited, err := s.LoadAll(ctx, tarodomain.UUID{}, 2)
 		must(t, err)
 		if got := numbers(limited); !sameInts(got, []int{9, 5}) {
 			t.Errorf("$all max 2 = %v", got)
 		}
+		limited, err = s.LoadAll(ctx, eventID(9), 2)
+		must(t, err)
+		if got := numbers(limited); !sameInts(got, []int{5, 2}) {
+			t.Errorf("$all after 9 max 2 = %v", got)
+		}
+	})
+
+	each("event-store.load-stream-after-event", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+		_, a2, _ := threeStreams(t, ctx, s)
+		load := func(streamID string, after tarodomain.UUID, max int) []int {
+			t.Helper()
+			es, err := s.LoadStreamAfterEvent(ctx, streamID, after, max)
+			must(t, err)
+			return numbers(es)
+		}
+		for _, c := range []struct {
+			name   string
+			stream string
+			after  tarodomain.UUID
+			max    int
+			want   []int
+		}{
+			{"category", "Account", tarodomain.UUID{}, 0, []int{9, 2, 7}},
+			{"category after 9", "Account", eventID(9), 0, []int{2, 7}},
+			{"category after another category's event", "Account", eventID(5), 0, []int{2, 7}},
+			{"category after 9, max 1", "Account", eventID(9), 1, []int{2}},
+			{"aggregate stream", a2, tarodomain.UUID{}, 0, []int{2, 7}},
+			{"aggregate stream after its first", a2, eventID(2), 0, []int{7}},
+			{"aggregate stream after an earlier event of another", a2, eventID(9), 0, []int{2, 7}},
+			{"missing stream", newStream("Account"), tarodomain.UUID{}, 0, []int{}},
+			{"missing category", "Nothing", tarodomain.UUID{}, 0, []int{}},
+		} {
+			if got := load(c.stream, c.after, c.max); !sameInts(got, c.want) {
+				t.Errorf("%s = %v, want %v", c.name, got, c.want)
+			}
+		}
+	})
+
+	each("event-store.positions-follow-versions", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+		a, b := newStream("Account"), newStream("Account")
+		// IDs sort against version order, within a batch and across appends.
+		_, err := s.AppendToStream(ctx, a, events(9), 0)
+		must(t, err)
+		_, err = s.AppendToStream(ctx, b, events(1), 0)
+		must(t, err)
+		_, err = s.AppendToStream(ctx, a, events(6, 4), 1)
+		must(t, err)
+		_, err = s.AppendToStream(ctx, b, events(8), 1)
+		must(t, err)
+		_, err = s.AppendToStream(ctx, a, events(3), 3)
+		must(t, err)
+
+		byVersion, err := s.LoadStream(ctx, a, 0, 0)
+		must(t, err)
+		if got := numbers(byVersion); !sameInts(got, []int{9, 6, 4, 3}) {
+			t.Fatalf("stream in version order = %v", got)
+		}
+		// Each read by position must give a's events in version order.
+		inStream := func(ns []int) []int {
+			out := []int{}
+			for _, n := range ns {
+				if n != 1 && n != 8 {
+					out = append(out, n)
+				}
+			}
+			return out
+		}
+		if got := inStream(all(t, ctx, s, tarodomain.UUID{})); !sameInts(got, []int{9, 6, 4, 3}) {
+			t.Errorf("a's events in $all = %v", got)
+		}
 		cat, err := s.LoadStreamAfterEvent(ctx, "Account", tarodomain.UUID{}, 0)
 		must(t, err)
-		if got := numbers(cat); !sameInts(got, []int{9, 2, 7}) {
-			t.Errorf("category = %v", got)
+		if got := inStream(numbers(cat)); !sameInts(got, []int{9, 6, 4, 3}) {
+			t.Errorf("a's events in the category = %v", got)
 		}
-		cat, err = s.LoadStreamAfterEvent(ctx, "Account", eventID(9), 0)
+		// The cursor at version 2 reads versions 3 and 4, though both IDs sort
+		// before it.
+		after, err := s.LoadStreamAfterEvent(ctx, a, eventID(6), 0)
 		must(t, err)
-		if got := numbers(cat); !sameInts(got, []int{2, 7}) {
-			t.Errorf("category after 9 = %v", got)
-		}
-		one, err := s.LoadStreamAfterEvent(ctx, a2, tarodomain.UUID{}, 0)
-		must(t, err)
-		if got := numbers(one); !sameInts(got, []int{2, 7}) {
-			t.Errorf("aggregate stream = %v", got)
-		}
-		none, err := s.LoadStreamAfterEvent(ctx, newStream("Account"), tarodomain.UUID{}, 0)
-		must(t, err)
-		if len(none) != 0 {
-			t.Errorf("missing stream = %v", numbers(none))
-		}
-		other, err := s.LoadStreamAfterEvent(ctx, "Nothing", tarodomain.UUID{}, 0)
-		must(t, err)
-		if len(other) != 0 {
-			t.Errorf("missing category = %v", numbers(other))
+		if got := numbers(after); !sameInts(got, []int{4, 3}) {
+			t.Errorf("a after version 2 = %v", got)
 		}
 	})
 
@@ -322,7 +400,7 @@ func EventStoreContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("events load by correlation ID", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+	each("event-store.load-by-correlation-id", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
 		a, o := newStream("Account"), newStream("Order")
 		mk := func(n, corr int) tarodomain.SerializedEvent {
 			e := plainEvent(eventID(n), n)
@@ -413,7 +491,7 @@ func EventStoreContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("subscriptions", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+	each("event-store.subscriptions", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
 		a, b := newStream("Account"), newStream("Account")
 		_, err := s.AppendToStream(ctx, a, events(9), 0)
 		must(t, err)

@@ -71,7 +71,7 @@ func SnapshotContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("save is an upsert that keeps CreatedAt", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
+	each("snapshot-store.save-upserts", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
 		id := tarodomain.NewAggregateID()
 		noErr(t, s.Save(ctx, input(id, "Account", 5, `{"v":1}`)))
 		first, _, _ := s.LoadAtVersion(ctx, id, "Account", 5)
@@ -89,7 +89,7 @@ func SnapshotContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("latest is the highest version, whatever the save order", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
+	each("snapshot-store.load-latest-and-at-version", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
 		id := tarodomain.NewAggregateID()
 		for _, v := range []int64{10, 5, 20, 15} {
 			noErr(t, s.Save(ctx, input(id, "Account", v, `{}`)))
@@ -146,15 +146,22 @@ func SnapshotContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("deleting", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
-		id := tarodomain.NewAggregateID()
-		for _, v := range []int64{5, 10, 15} {
+	each("snapshot-store.delete-before", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
+		id, other := tarodomain.NewAggregateID(), tarodomain.NewAggregateID()
+		for _, v := range []int64{3, 5, 10, 15} {
 			noErr(t, s.Save(ctx, input(id, "Account", v, `{}`)))
 		}
+		noErr(t, s.Save(ctx, input(id, "Order", 1, `{}`)))
+		noErr(t, s.Save(ctx, input(other, "Account", 1, `{}`)))
 		n, err := s.DeleteBefore(ctx, id, "Account", 10)
 		noErr(t, err)
-		if n != 1 {
+		if n != 2 {
 			t.Errorf("DeleteBefore removed %d", n)
+		}
+		for _, v := range []int64{3, 5} {
+			if _, ok, _ := s.LoadAtVersion(ctx, id, "Account", v); ok {
+				t.Errorf("DeleteBefore kept version %d", v)
+			}
 		}
 		if _, ok, _ := s.LoadAtVersion(ctx, id, "Account", 10); !ok {
 			t.Errorf("DeleteBefore removed the cut-off")
@@ -165,10 +172,23 @@ func SnapshotContract(t T, newProvider Factory) {
 		if n, _ = s.Count(ctx, id, "Account"); n != 2 {
 			t.Errorf("count = %d", n)
 		}
+		if n, _ = s.Count(ctx, id, "Order"); n != 1 {
+			t.Errorf("DeleteBefore removed another type's snapshot")
+		}
+		if n, _ = s.Count(ctx, other, "Account"); n != 1 {
+			t.Errorf("DeleteBefore removed another aggregate's snapshot")
+		}
+	})
+
+	each("DeleteAll", func(t T, ctx context.Context, s tarodomain.SnapshotStoreAdapter) {
+		id := tarodomain.NewAggregateID()
+		for _, v := range []int64{5, 10} {
+			noErr(t, s.Save(ctx, input(id, "Account", v, `{}`)))
+		}
 		noErr(t, s.DeleteAll(ctx, id, "Account"))
 		noErr(t, s.DeleteAll(ctx, id, "Account"))
 		noErr(t, s.DeleteAll(ctx, tarodomain.NewAggregateID(), "Account"))
-		if n, _ = s.Count(ctx, id, "Account"); n != 0 {
+		if n, _ := s.Count(ctx, id, "Account"); n != 0 {
 			t.Errorf("count after DeleteAll = %d", n)
 		}
 		if _, ok, _ := s.LoadLatest(ctx, id, "Account"); ok {

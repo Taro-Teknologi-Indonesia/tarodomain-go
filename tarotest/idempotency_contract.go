@@ -14,50 +14,68 @@ import (
 // and [tarodomain.CommandIdempotencyStore].
 func ProcessedEventsContract(t T, newProvider Factory) {
 	t.Helper()
-	t.Run("processed events", func(t T) {
-		ctx := context.Background()
-		s, err := fresh(ctx, t, newProvider).CreateProcessedEventStore()
+	each := func(name string, f func(t T, ctx context.Context, s tarodomain.ProcessedEventStore)) {
+		t.Run(name, func(t T) {
+			ctx := context.Background()
+			s, err := fresh(ctx, t, newProvider).CreateProcessedEventStore()
+			if err != nil {
+				t.Fatalf("CreateProcessedEventStore: %v", err)
+			}
+			f(t, ctx, s)
+		})
+	}
+	exists := func(t T, ctx context.Context, s tarodomain.ProcessedEventStore, handler, instance string, n int) bool {
+		t.Helper()
+		ok, err := s.Exists(ctx, handler, instance, eventID(n))
 		noErr(t, err)
-		exists := func(handler, instance string, n int) bool {
-			ok, err := s.Exists(ctx, handler, instance, eventID(n))
-			noErr(t, err)
-			return ok
-		}
-		count := func(handler, instance string) int {
-			n, err := s.Count(ctx, handler, instance)
-			noErr(t, err)
-			return n
-		}
-
+		return ok
+	}
+	count := func(t T, ctx context.Context, s tarodomain.ProcessedEventStore, handler, instance string) int {
+		t.Helper()
+		n, err := s.Count(ctx, handler, instance)
+		noErr(t, err)
+		return n
+	}
+	// mark makes five marks: proj/i1 of events 1 and 2, proj/i2 of event 1,
+	// and saga/x of event 1, marking proj/i1's event 1 twice.
+	mark := func(t T, ctx context.Context, s tarodomain.ProcessedEventStore) {
+		t.Helper()
 		noErr(t, s.MarkProcessed(ctx, "proj", "i1", eventID(1)))
-		noErr(t, s.MarkProcessed(ctx, "proj", "i1", eventID(1))) // idempotent
+		noErr(t, s.MarkProcessed(ctx, "proj", "i1", eventID(1)))
 		noErr(t, s.MarkProcessed(ctx, "proj", "i2", eventID(1)))
 		noErr(t, s.MarkProcessed(ctx, "proj", "i1", eventID(2)))
 		noErr(t, s.MarkProcessed(ctx, "saga", "x", eventID(1)))
+	}
 
-		if !exists("proj", "i1", 1) || !exists("proj", "i2", 1) || !exists("saga", "x", 1) {
+	each("processed-events.mark-idempotent", func(t T, ctx context.Context, s tarodomain.ProcessedEventStore) {
+		if exists(t, ctx, s, "proj", "i1", 1) {
+			t.Errorf("an event exists before it is marked")
+		}
+		mark(t, ctx, s)
+		if !exists(t, ctx, s, "proj", "i1", 1) || !exists(t, ctx, s, "proj", "i2", 1) || !exists(t, ctx, s, "saga", "x", 1) {
 			t.Errorf("a marked event does not exist")
 		}
-		if exists("proj", "i2", 2) || exists("proj", "i3", 1) || exists("other", "i1", 1) {
+		if exists(t, ctx, s, "proj", "i2", 2) || exists(t, ctx, s, "proj", "i3", 1) || exists(t, ctx, s, "other", "i1", 1) {
 			t.Errorf("an unmarked event exists")
 		}
-		if n := count("proj", ""); n != 3 {
-			t.Errorf("count of every instance = %d", n)
-		}
-		if n := count("proj", "i1"); n != 2 {
+		// The repeated mark is one mark.
+		if n := count(t, ctx, s, "proj", "i1"); n != 2 {
 			t.Errorf("count of i1 = %d", n)
 		}
-		if n := count("nobody", ""); n != 0 {
+		if n := count(t, ctx, s, "proj", ""); n != 3 {
+			t.Errorf("count of every instance = %d", n)
+		}
+		if n := count(t, ctx, s, "nobody", ""); n != 0 {
 			t.Errorf("count of an unknown handler = %d", n)
 		}
+	})
 
-		if n, err := s.DeleteOld(ctx, farPast); err != nil || n != 0 {
-			t.Errorf("DeleteOld(far past) = %d, %v", n, err)
-		}
+	each("processed-events.delete-by-handler", func(t T, ctx context.Context, s tarodomain.ProcessedEventStore) {
+		mark(t, ctx, s)
 		if n, err := s.DeleteByHandler(ctx, "proj", "i2"); err != nil || n != 1 {
 			t.Errorf("DeleteByHandler(instance) = %d, %v", n, err)
 		}
-		if exists("proj", "i2", 1) || !exists("proj", "i1", 1) {
+		if exists(t, ctx, s, "proj", "i2", 1) || !exists(t, ctx, s, "proj", "i1", 1) {
 			t.Errorf("DeleteByHandler removed the wrong marks")
 		}
 		if n, _ := s.DeleteByHandler(ctx, "proj", ""); n != 2 {
@@ -66,13 +84,20 @@ func ProcessedEventsContract(t T, newProvider Factory) {
 		if n, _ := s.DeleteByHandler(ctx, "proj", ""); n != 0 {
 			t.Errorf("a second DeleteByHandler removed %d", n)
 		}
-		if !exists("saga", "x", 1) {
+		if !exists(t, ctx, s, "saga", "x", 1) {
 			t.Errorf("DeleteByHandler removed another handler's mark")
 		}
-		if n, err := s.DeleteOld(ctx, farFuture); err != nil || n != 1 {
+	})
+
+	each("DeleteOld", func(t T, ctx context.Context, s tarodomain.ProcessedEventStore) {
+		mark(t, ctx, s)
+		if n, err := s.DeleteOld(ctx, farPast); err != nil || n != 0 {
+			t.Errorf("DeleteOld(far past) = %d, %v", n, err)
+		}
+		if n, err := s.DeleteOld(ctx, farFuture); err != nil || n != 4 {
 			t.Errorf("DeleteOld(far future) = %d, %v", n, err)
 		}
-		if exists("saga", "x", 1) {
+		if count(t, ctx, s, "proj", "") != 0 || count(t, ctx, s, "saga", "") != 0 {
 			t.Errorf("DeleteOld left a mark")
 		}
 	})
@@ -112,7 +137,7 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 		})
 	}
 
-	each("marking twice keeps the first record", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
+	each("command-idempotency.first-result-kept", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
 		if ok, _ := s.Exists(ctx, otherID(1)); ok {
 			t.Errorf("an unmarked command exists")
 		}
@@ -175,7 +200,7 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("the result round-trips", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
+	each("command-idempotency.result-stored", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
 		if got, ok, err := s.GetResult(ctx, otherID(1)); err != nil || ok || got != nil {
 			t.Errorf("GetResult(unmarked) = %s, %v, %v", got, ok, err)
 		}
@@ -225,7 +250,7 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("DeleteOld is exclusive of its cut-off", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
+	each("command-idempotency.delete-old", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
 		noErr(t, s.MarkProcessed(ctx, otherID(1), "Cmd", "h", commandResult(1, 1)))
 		at, _, _ := s.ProcessedAt(ctx, otherID(1))
 		for _, c := range []struct {
