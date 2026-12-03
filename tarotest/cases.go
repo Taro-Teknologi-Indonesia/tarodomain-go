@@ -237,7 +237,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"5.3": {"repository.snapshot-failure-falls-back"},
 	"6.4": {
 		"pipeline.strong-all-or-nothing", "pipeline.eventual-one-write", "pipeline.eventual-publish-after-commit",
 		"pipeline.mark-race-is-duplicate", "pipeline.repeat-answers-duplicate", "pipeline.retry-on-conflict",
