@@ -190,14 +190,23 @@ func TestProcessedEvents(t *testing.T) {
 func TestProcessedCommands(t *testing.T) {
 	db, clock, ctx := clocked()
 	p := NewProcessedCommands(db)
-	_ = p.MarkProcessed(ctx, uid(2), "Cmd", "h")
-	_ = p.MarkProcessed(ctx, uid(1), "Cmd", "h") // same time: ordered by ID
+	first := []byte(`{"events":[]}`)
+	_ = p.MarkProcessed(ctx, uid(2), "Cmd", "h", first)
+	_ = p.MarkProcessed(ctx, uid(1), "Cmd", "h", nil) // same time: ordered by ID
+	// The store kept a copy, so changing the caller's buffer changes nothing.
+	first[0] = 'x'
 	clock.Advance(time.Hour)
-	_ = p.MarkProcessed(ctx, uid(2), "Cmd", "changed") // first record kept
-	_ = p.MarkProcessed(ctx, uid(3), "Cmd", "g")
+	_ = p.MarkProcessed(ctx, uid(2), "Cmd", "changed", []byte(`{}`)) // first record kept
+	_ = p.MarkProcessed(ctx, uid(3), "Cmd", "g", nil)
 	at, ok, _ := p.ProcessedAt(ctx, uid(2))
 	if !ok || !at.Equal(t0) {
 		t.Fatalf("at %v %v", at, ok)
+	}
+	if res, ok, _ := p.GetResult(ctx, uid(2)); !ok || string(res) != `{"events":[]}` {
+		t.Fatalf("result %s %v", res, ok)
+	}
+	if res, ok, _ := p.GetResult(ctx, uid(9)); ok || res != nil {
+		t.Fatalf("unknown result %s %v", res, ok)
 	}
 	if ok, _ := p.Exists(ctx, uid(9)); ok {
 		t.Fatal("unknown exists")

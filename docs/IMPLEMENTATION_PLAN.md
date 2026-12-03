@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and pinning `spec/` to `v2.0.1`; Steps 1.1–4.9 are complete). Next, complete Steps 4.10–4.13, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and pinning `spec/` to `v2.0.1`; Steps 1.1–4.10 are complete). Next, complete Steps 4.11–4.13, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -369,9 +369,9 @@ Files (also edited: `saga_store_test.go` and `local/stores_test.go`, which save 
 - [x] Contract tests prove stale saves conflict without overwriting the winner and every successful save increments once: a stale save, a new saga over an existing one, a versioned save of a missing one, a save after `Fail`, eight racing saves from one version, and compensations round-tripping and popping
 
 #### Step 4.10: Idempotency result storage
-Files: `idempotency.go`, `local/idempotency.go`, `tarotest/idempotency_contract.go`
-- [ ] `MarkProcessed` stores the result (`json.RawMessage`); add `GetResult(ctx, commandID)` (P5).
-- [ ] Contract tests cover result round-trip, a command that emits no events, and cleanup deleting results with their marks.
+Files (also edited: `tarotest/unit_of_work_contract.go` and `local/stores_test.go`, which mark commands): `idempotency.go`, `local/idempotency.go`, `tarotest/idempotency_contract.go`
+- [x] `MarkProcessed` stores the result (`json.RawMessage`); add `GetResult(ctx, commandID)` (P5). `ProcessedCommand.Result` carries it in `List`. The result is opaque here; Step 6.1 gives it the §4.2 type. Marking twice keeps the first result
+- [x] Contract tests cover result round-trip (compared as JSON, so a JSONB column may reformat it), a command that emits no events (an empty `events` list, not null), and cleanup deleting results with their marks.
 
 #### Steps 4.11 and 4.12: dropped (P6)
 Nothing to do: spec v2.0.0 has no tenant, because tenancy belongs to the application, not the framework. The steps keep their numbers so that Step 4.13 keeps its own.

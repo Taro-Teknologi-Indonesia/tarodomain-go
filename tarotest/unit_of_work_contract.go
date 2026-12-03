@@ -56,7 +56,7 @@ func (s stores) writeAll(ctx context.Context, sid string, aggregate tarodomain.A
 	if err := s.processed.MarkProcessed(ctx, "proj", "proj", eventID(1)); err != nil {
 		return err
 	}
-	if err := s.commands.MarkProcessed(ctx, otherID(1), "Cmd", "h"); err != nil {
+	if err := s.commands.MarkProcessed(ctx, otherID(1), "Cmd", "h", commandResult(1, 1)); err != nil {
 		return err
 	}
 	_, err := s.letters.Write(ctx, tarodomain.DeadLetterInput{HandlerName: "proj", EventID: eventID(1),
@@ -197,7 +197,7 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 				CorrelationID: otherID(1), State: json.RawMessage(`{}`), Status: tarodomain.SagaRunning}); err != nil {
 				return err
 			}
-			if err := s.commands.MarkProcessed(u, otherID(1), "Cmd", "h"); err != nil {
+			if err := s.commands.MarkProcessed(u, otherID(1), "Cmd", "h", commandResult(1, 1)); err != nil {
 				return err
 			}
 			if err := s.processed.MarkProcessed(u, "proj", "proj", eventID(1)); err != nil {
@@ -278,7 +278,7 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 				CorrelationID: otherID(1), State: json.RawMessage(`{}`), Status: tarodomain.SagaRunning}); err != nil {
 				return err
 			}
-			if err := s.commands.MarkProcessed(u, otherID(1), "Cmd", "h"); err != nil {
+			if err := s.commands.MarkProcessed(u, otherID(1), "Cmd", "h", commandResult(1, 1)); err != nil {
 				return err
 			}
 			_, err := s.events.AppendToStream(u, sid, events(2), 0) // stale: the stream is at 1
@@ -308,7 +308,7 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 			go func() {
 				defer wg.Done()
 				errs[i] = tarodomain.ExecuteInUnit(ctx, s.provider.CreateUnitOfWork(), func(u context.Context) error {
-					if err := s.commands.MarkProcessed(u, otherID(i), "Cmd", "h"); err != nil {
+					if err := s.commands.MarkProcessed(u, otherID(i), "Cmd", "h", commandResult(i, 1)); err != nil {
 						return err
 					}
 					_, err := s.events.AppendToStream(u, sid, events(10+i), 0)

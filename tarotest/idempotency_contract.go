@@ -3,6 +3,8 @@ package tarotest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/Taro-Teknologi-Indonesia/tarodomain-go"
@@ -76,6 +78,25 @@ func ProcessedEventsContract(t T, newProvider Factory) {
 	})
 }
 
+// commandResult is a §14.1 result for command otherID(n) that appended
+// events events (P5).
+func commandResult(n, events int) json.RawMessage {
+	refs := make([]map[string]any, 0, events)
+	for i := 1; i <= events; i++ {
+		refs = append(refs, map[string]any{
+			"eventId":   eventID(100*n + i).String(),
+			"eventType": "MoneyDeposited",
+			"streamId":  fmt.Sprintf("Account-%s", otherID(n)),
+			"version":   i,
+		})
+	}
+	b, err := json.Marshal(map[string]any{"commandId": otherID(n).String(), "events": refs})
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
 // CommandIdempotencyContract checks a provider's
 // [tarodomain.CommandIdempotencyStore].
 func CommandIdempotencyContract(t T, newProvider Factory) {
@@ -98,18 +119,22 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 		if _, ok, _ := s.ProcessedAt(ctx, otherID(1)); ok {
 			t.Errorf("an unmarked command has a time")
 		}
-		noErr(t, s.MarkProcessed(ctx, otherID(1), "Deposit", "first"))
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Deposit", "first", commandResult(1, 1)))
 		at, ok, err := s.ProcessedAt(ctx, otherID(1))
 		noErr(t, err)
 		if !ok || at.IsZero() {
 			t.Fatalf("ProcessedAt = %v, %v", at, ok)
 		}
-		noErr(t, s.MarkProcessed(ctx, otherID(1), "Withdraw", "second"))
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Withdraw", "second", commandResult(1, 2)))
 		if again, _, _ := s.ProcessedAt(ctx, otherID(1)); !again.Equal(at) {
 			t.Errorf("the time changed from %v to %v", at, again)
 		}
+		if got, _, _ := s.GetResult(ctx, otherID(1)); !sameJSON(got, commandResult(1, 1)) {
+			t.Errorf("the result changed to %s", got)
+		}
 		list, _ := s.List(ctx, "", 0)
-		if len(list) != 1 || list[0].CommandType != "Deposit" || list[0].HandlerName != "first" || list[0].CommandID != otherID(1) {
+		if len(list) != 1 || list[0].CommandType != "Deposit" || list[0].HandlerName != "first" || list[0].CommandID != otherID(1) ||
+			!sameJSON(list[0].Result, commandResult(1, 1)) {
 			t.Errorf("list = %+v", list)
 		}
 		if ok, _ := s.Exists(ctx, otherID(1)); !ok {
@@ -123,7 +148,7 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 			if n == 4 {
 				handler = "g"
 			}
-			noErr(t, s.MarkProcessed(ctx, otherID(n), "Cmd", handler))
+			noErr(t, s.MarkProcessed(ctx, otherID(n), "Cmd", handler, commandResult(n, 1)))
 		}
 		for _, c := range []struct {
 			handler string
@@ -150,8 +175,58 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 		}
 	})
 
+	each("the result round-trips", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
+		if got, ok, err := s.GetResult(ctx, otherID(1)); err != nil || ok || got != nil {
+			t.Errorf("GetResult(unmarked) = %s, %v, %v", got, ok, err)
+		}
+		in := commandResult(1, 3)
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Transfer", "h", in))
+		got, ok, err := s.GetResult(ctx, otherID(1))
+		noErr(t, err)
+		if !ok || !sameJSON(got, in) {
+			t.Fatalf("GetResult = %s, %v; want %s", got, ok, in)
+		}
+		for i := range got {
+			got[i] = ' '
+		}
+		if again, _, _ := s.GetResult(ctx, otherID(1)); !sameJSON(again, in) {
+			t.Errorf("changing a returned result changed the stored one: %s", again)
+		}
+	})
+
+	each("a command that emits no events", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
+		in := commandResult(1, 0)
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Noop", "h", in))
+		got, ok, err := s.GetResult(ctx, otherID(1))
+		noErr(t, err)
+		if !ok || !sameJSON(got, in) {
+			t.Fatalf("GetResult = %s, %v; want %s", got, ok, in)
+		}
+		var r struct {
+			Events []json.RawMessage `json:"events"`
+		}
+		if err := json.Unmarshal(got, &r); err != nil || r.Events == nil || len(r.Events) != 0 {
+			t.Errorf("events = %v (%v); want an empty list", r.Events, err)
+		}
+	})
+
+	each("cleanup deletes results with their marks", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Cmd", "h", commandResult(1, 1)))
+		if n, err := s.DeleteOld(ctx, farFuture); err != nil || n != 1 {
+			t.Fatalf("DeleteOld = %d, %v", n, err)
+		}
+		if got, ok, err := s.GetResult(ctx, otherID(1)); err != nil || ok || got != nil {
+			t.Errorf("GetResult after cleanup = %s, %v, %v", got, ok, err)
+		}
+		in := commandResult(1, 2)
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Cmd", "h", in))
+		if got, ok, _ := s.GetResult(ctx, otherID(1)); !ok || !sameJSON(got, in) {
+			t.Errorf("a command marked again after cleanup = %s, %v; want the new result", got, ok)
+		}
+	})
+
 	each("DeleteOld is exclusive of its cut-off", func(t T, ctx context.Context, s tarodomain.CommandIdempotencyStore) {
-		noErr(t, s.MarkProcessed(ctx, otherID(1), "Cmd", "h"))
+		noErr(t, s.MarkProcessed(ctx, otherID(1), "Cmd", "h", commandResult(1, 1)))
 		at, _, _ := s.ProcessedAt(ctx, otherID(1))
 		for _, c := range []struct {
 			cutoff time.Time
@@ -164,7 +239,7 @@ func CommandIdempotencyContract(t T, newProvider Factory) {
 		if ok, _ := s.Exists(ctx, otherID(1)); ok {
 			t.Errorf("the command is still marked")
 		}
-		noErr(t, s.MarkProcessed(ctx, otherID(2), "Cmd", "h"))
+		noErr(t, s.MarkProcessed(ctx, otherID(2), "Cmd", "h", commandResult(2, 1)))
 		if n, _ := s.DeleteOld(ctx, farFuture); n != 1 {
 			t.Errorf("DeleteOld(far future) = %d", n)
 		}
