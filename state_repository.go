@@ -77,9 +77,11 @@ func (r *StateStoredRepository[A]) Save(ctx context.Context, aggregate A) error 
 	if len(changes) == 0 {
 		return nil
 	}
+	before := root.CommittedVersion()
 	if err := r.state.SaveState(ctx, aggregate); err != nil {
 		return err
 	}
+	RecordSavedEvents(ctx, StreamForAggregate(aggregate.AggregateType(), aggregate.AggregateID()), before, changes)
 	if err := r.opts.publishSaved(ctx, r.bus, aggregate, changes); err != nil {
 		return err
 	}

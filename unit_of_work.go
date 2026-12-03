@@ -21,6 +21,31 @@ type UnitOfWork interface {
 
 type unitKey struct{}
 
+type afterCommitKey struct{}
+
+// afterCommitList holds the work ExecuteInUnit runs once its unit commits.
+type afterCommitList struct{ fns []func() }
+
+// AfterCommit schedules fn to run once the unit of work that ctx runs inside
+// has committed, and reports true. A nested ExecuteInUnit joins the outer
+// unit, so fn waits for the outermost commit; a rollback drops it. Without an
+// active unit begun by [ExecuteInUnit] it schedules nothing and reports
+// false, and the caller should do the work at once.
+//
+// The functions run in the order they were scheduled, on the goroutine that
+// called ExecuteInUnit, after Commit has returned without error.
+func AfterCommit(ctx context.Context, fn func()) bool {
+	if _, ok := ActiveUnit(ctx); !ok {
+		return false
+	}
+	l, ok := ctx.Value(afterCommitKey{}).(*afterCommitList)
+	if !ok {
+		return false
+	}
+	l.fns = append(l.fns, fn)
+	return true
+}
+
 // ActiveUnit returns the unit of work that ctx runs inside, if any. Adapters
 // use it, with a type assertion to their own unit type, to join it.
 func ActiveUnit(ctx context.Context) (UnitOfWork, bool) {
@@ -41,6 +66,8 @@ func ActiveUnit(ctx context.Context) (UnitOfWork, bool) {
 //
 // If ctx already runs inside an active unit, the work joins it: nothing is
 // begun, committed or rolled back here, and the outer call decides.
+//
+// After a successful commit, the functions scheduled with [AfterCommit] run.
 func ExecuteInUnit(ctx context.Context, unit UnitOfWork, work func(ctx context.Context) error) (err error) {
 	if _, ok := ActiveUnit(ctx); ok {
 		return work(ctx)
@@ -48,7 +75,8 @@ func ExecuteInUnit(ctx context.Context, unit UnitOfWork, work func(ctx context.C
 	if err := unit.Begin(ctx); err != nil {
 		return err
 	}
-	inner := context.WithValue(ctx, unitKey{}, unit)
+	after := &afterCommitList{}
+	inner := context.WithValue(context.WithValue(ctx, unitKey{}, unit), afterCommitKey{}, after)
 
 	finished := false
 	defer func() {
@@ -67,6 +95,9 @@ func ExecuteInUnit(ctx context.Context, unit UnitOfWork, work func(ctx context.C
 				_ = unit.Rollback(ctx)
 			}
 			return cerr
+		}
+		for _, fn := range after.fns {
+			fn()
 		}
 		return nil
 	}

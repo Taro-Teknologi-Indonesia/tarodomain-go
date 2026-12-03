@@ -112,6 +112,7 @@ func (r *EventSourcedRepository[A]) Save(ctx context.Context, aggregate A) error
 	if _, err := r.events.AppendToStream(ctx, streamID, changes, before); err != nil {
 		return err
 	}
+	RecordSavedEvents(ctx, streamID, before, changes)
 	if err := r.opts.publishSaved(ctx, r.bus, aggregate, changes); err != nil {
 		return err
 	}

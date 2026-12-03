@@ -126,3 +126,45 @@ func TestExecuteInUnitNestedJoins(t *testing.T) {
 		t.Errorf("outer: %+v", outer)
 	}
 }
+
+func TestAfterCommit(t *testing.T) {
+	if AfterCommit(context.Background(), func() {}) {
+		t.Error("AfterCommit outside a unit scheduled work")
+	}
+
+	u := &fakeUnit{}
+	var ran []string
+	err := ExecuteInUnit(context.Background(), u, func(ctx context.Context) error {
+		if !AfterCommit(ctx, func() { ran = append(ran, "outer") }) {
+			t.Error("AfterCommit inside a unit scheduled nothing")
+		}
+		// A nested call joins: its work waits for the outer commit.
+		return ExecuteInUnit(ctx, &fakeUnit{}, func(ctx context.Context) error {
+			AfterCommit(ctx, func() { ran = append(ran, "nested") })
+			if len(ran) != 0 {
+				t.Error("work ran before the commit")
+			}
+			return nil
+		})
+	})
+	if err != nil || u.commits != 1 {
+		t.Fatalf("err=%v %+v", err, u)
+	}
+	if len(ran) != 2 || ran[0] != "outer" || ran[1] != "nested" {
+		t.Errorf("ran %v, want [outer nested]", ran)
+	}
+
+	ran = nil
+	_ = ExecuteInUnit(context.Background(), &fakeUnit{}, func(ctx context.Context) error {
+		AfterCommit(ctx, func() { ran = append(ran, "x") })
+		return errors.New("boom")
+	})
+	failing := &fakeUnit{commitErr: errors.New("commit")}
+	_ = ExecuteInUnit(context.Background(), failing, func(ctx context.Context) error {
+		AfterCommit(ctx, func() { ran = append(ran, "y") })
+		return nil
+	})
+	if len(ran) != 0 {
+		t.Errorf("work ran after a rollback or failed commit: %v", ran)
+	}
+}

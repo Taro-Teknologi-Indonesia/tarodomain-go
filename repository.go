@@ -3,6 +3,7 @@ package tarodomain
 import (
 	"context"
 	"log/slog"
+	"sync"
 )
 
 // Repository loads and saves one type of aggregate (§6.1). The framework
@@ -121,5 +122,45 @@ func (o repositoryOptions) publishSaved(ctx context.Context, bus EventBus, a Agg
 func withLoadContext(ctx context.Context, a Aggregate) {
 	if ec, ok := ExecutionContextFrom(ctx); ok {
 		a.Root().SetExecutionContext(ec)
+	}
+}
+
+type savedEventsKey struct{}
+
+// savedEvents collects the events a command's saves append, for its
+// dispatch result (§4.2).
+type savedEvents struct {
+	mu   sync.Mutex
+	refs []EventRef
+}
+
+// withSavedEvents returns a ctx whose saves report to a fresh recorder. A
+// nested command gets its own, so its events are not counted as the outer
+// command's.
+func withSavedEvents(ctx context.Context) (context.Context, *savedEvents) {
+	rec := &savedEvents{}
+	return context.WithValue(ctx, savedEventsKey{}, rec), rec
+}
+
+func (r *savedEvents) list() []EventRef {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]EventRef{}, r.refs...)
+}
+
+// RecordSavedEvents tells the command pipeline running in ctx, if any, that
+// events were appended to streamID after version before, so that the
+// command's dispatch result names them (§4.2). The framework's repositories
+// call it after each successful append; a hand-written [Repository] should
+// do the same.
+func RecordSavedEvents(ctx context.Context, streamID string, before int64, events []DomainEvent) {
+	rec, ok := ctx.Value(savedEventsKey{}).(*savedEvents)
+	if !ok || len(events) == 0 {
+		return
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for i, e := range events {
+		rec.refs = append(rec.refs, NewEventRef(streamID, before+int64(i)+1, e))
 	}
 }
