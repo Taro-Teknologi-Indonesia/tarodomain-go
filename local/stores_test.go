@@ -83,9 +83,13 @@ func TestSagas(t *testing.T) {
 	s := NewSagaStore(db)
 	_ = s.Save(ctx, saga(1, "T", tarodomain.SagaRunning))
 	clock.Advance(time.Minute)
-	_ = s.Save(ctx, saga(1, "T", tarodomain.SagaRunning))
+	again := saga(1, "T", tarodomain.SagaRunning)
+	again.ExpectedVersion = 1
+	if err := s.Save(ctx, again); err != nil {
+		t.Fatal(err)
+	}
 	r, ok, _ := s.Load(ctx, "T", uid(1))
-	if !ok || !r.StartedAt.Equal(t0) || !r.UpdatedAt.Equal(t0.Add(time.Minute)) || !r.CompletedAt.IsZero() {
+	if !ok || r.Version != 2 || !r.StartedAt.Equal(t0) || !r.UpdatedAt.Equal(t0.Add(time.Minute)) || !r.CompletedAt.IsZero() {
 		t.Fatalf("record %+v", r)
 	}
 	if c, ok, _ := s.LoadByCorrelationID(ctx, "T", uid(1)); !ok || c.SagaID != uid(1) {
@@ -98,9 +102,10 @@ func TestSagas(t *testing.T) {
 	clock.Advance(time.Minute)
 	_ = s.Complete(ctx, "T", uid(1))
 	_ = s.Fail(ctx, "T", uid(1), "late")
-	again, _, _ := s.Load(ctx, "T", uid(1))
-	if again.Status != tarodomain.SagaCompleted || !again.CompletedAt.Equal(done.CompletedAt) || again.FailureReason != "" {
-		t.Fatalf("ended twice: %+v", again)
+	ended, _, _ := s.Load(ctx, "T", uid(1))
+	if ended.Status != tarodomain.SagaCompleted || !ended.CompletedAt.Equal(done.CompletedAt) || ended.FailureReason != "" ||
+		ended.Version != done.Version {
+		t.Fatalf("ended twice: %+v", ended)
 	}
 	_ = s.Complete(ctx, "T", uid(404)) // missing: no-op
 	_ = s.Fail(ctx, "T", uid(404), "x")

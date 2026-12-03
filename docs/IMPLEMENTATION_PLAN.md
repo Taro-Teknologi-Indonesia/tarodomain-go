@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (the Phase 0 follow-up is the first green CI run; Steps 1.1–4.8 are complete). Next, complete Steps 4.9, 4.10 and 4.13 (4.11 and 4.12 are dropped), then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) (the `spec/` submodule, at tag `v2.0.0`); the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) still implements v1.0 at `a9243e3` until its own plan moves it. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and pinning `spec/` to `v2.0.1`; Steps 1.1–4.9 are complete). Next, complete Steps 4.10–4.13, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -154,7 +154,7 @@ Files: `.gitmodules` (plus the spec submodule's gitlink), `.gitignore`, `LICENSE
 - [x] `.gitignore` for build output, local SQLite files and `.env*`
 - [x] `LICENSE`: MIT, the same as the spec
 - [x] `go.mod` (`github.com/Taro-Teknologi-Indonesia/tarodomain-go`, Go 1.24) and `doc.go`
-- [x] Move `spec/` to tag `v2.0.0`.
+- [ ] Move `spec/` to tag `v2.0.1` (v2.0.1 only fixes `tla-id/cek.sh`; the spec and schema are the same as v2.0.0).
 - The skeleton's first build is in Step 0.3, once the dev container exists
 
 #### Step 0.2: Plan
@@ -362,11 +362,11 @@ Files: `tarotest/provider_contract.go`, `tarotest/run.go`, `local/contract_test.
 - [x] README: package table with status
 
 #### Step 4.9: Versioned saga records and compensation storage
-Files: `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`
-- [ ] Add `SagaRecord.Version` and `SagaSaveInput.ExpectedVersion`; zero means a new saga (P1).
-- [ ] Persist `SagaRecord.Compensations` and `SagaSaveInput.Compensations` separately from `State`, as step names ordered oldest first (P7).
-- [ ] Reject stale saves with `OPTIMISTIC_CONCURRENCY` and `sagaType`, `sagaId`, expected version, and actual version. `Complete` and `Fail` increment the version (P1).
-- [ ] Contract tests prove stale saves conflict without overwriting the winner and every successful save increments once.
+Files (also edited: `saga_store_test.go` and `local/stores_test.go`, which save a saga twice): `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`
+- [x] Add `SagaRecord.Version` and `SagaSaveInput.ExpectedVersion`; zero means a new saga (P1). `SagaRecord` no longer embeds `SagaSaveInput`, so a record carries no stale `ExpectedVersion`; `SagaRecord.SaveInput()` returns it with `ExpectedVersion` set to its `Version`
+- [x] Persist `SagaRecord.Compensations` and `SagaSaveInput.Compensations` separately from `State`, as step names ordered oldest first (P7).
+- [x] Reject stale saves with `OPTIMISTIC_CONCURRENCY` (`SagaVersionConflict`) and `sagaType`, `sagaId`, expected version, and actual version. `SagaRecord.Saved` states the check and returns the conflict. `Complete` and `Fail` increment the version when they change the saga (P1).
+- [x] Contract tests prove stale saves conflict without overwriting the winner and every successful save increments once: a stale save, a new saga over an existing one, a versioned save of a missing one, a save after `Fail`, eight racing saves from one version, and compensations round-tripping and popping
 
 #### Step 4.10: Idempotency result storage
 Files: `idempotency.go`, `local/idempotency.go`, `tarotest/idempotency_contract.go`

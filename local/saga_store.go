@@ -26,14 +26,27 @@ func (s *SagaStore) Save(ctx context.Context, in tarodomain.SagaSaveInput) error
 	return s.db.write(ctx, func(tb tables) error {
 		m := tableOf[tarodomain.SagaRecord](tb, sagasTable).m
 		key := sagaKey(in.SagaType, in.SagaID)
-		in.State = cloneRaw(in.State)
-		m[key] = m[key].Saved(in, s.db.Now())
+		in.State, in.Compensations = cloneRaw(in.State), cloneNames(in.Compensations)
+		next, err := m[key].Saved(in, s.db.Now())
+		if err != nil {
+			return err
+		}
+		m[key] = next
 		return nil
 	})
 }
 
+func cloneNames(names []string) []string {
+	if names == nil {
+		return nil
+	}
+	return append([]string{}, names...)
+}
+
+// outRecord copies the slices of a stored record, so a caller can't change
+// the table through them.
 func outRecord(r tarodomain.SagaRecord) tarodomain.SagaRecord {
-	r.State = cloneRaw(r.State)
+	r.State, r.Compensations = cloneRaw(r.State), cloneNames(r.Compensations)
 	return r
 }
 
