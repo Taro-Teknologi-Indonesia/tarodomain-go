@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and pinning `spec/` to `v2.0.0`; Steps 1.1–4.8 are complete). Next, complete Steps 4.9–4.13, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (the Phase 0 follow-up is the first green CI run; Steps 1.1–4.8 are complete). Next, complete Steps 4.9, 4.10 and 4.13 (4.11 and 4.12 are dropped), then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) (the `spec/` submodule, at tag `v2.0.0`); the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) still implements v1.0 at `a9243e3` until its own plan moves it. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -154,7 +154,7 @@ Files: `.gitmodules` (plus the spec submodule's gitlink), `.gitignore`, `LICENSE
 - [x] `.gitignore` for build output, local SQLite files and `.env*`
 - [x] `LICENSE`: MIT, the same as the spec
 - [x] `go.mod` (`github.com/Taro-Teknologi-Indonesia/tarodomain-go`, Go 1.24) and `doc.go`
-- [ ] Move `spec/` to tag `v2.0.0`.
+- [x] Move `spec/` to tag `v2.0.0`.
 - The skeleton's first build is in Step 0.3, once the dev container exists
 
 #### Step 0.2: Plan
@@ -373,15 +373,8 @@ Files: `idempotency.go`, `local/idempotency.go`, `tarotest/idempotency_contract.
 - [ ] `MarkProcessed` stores the result (`json.RawMessage`); add `GetResult(ctx, commandID)` (P5).
 - [ ] Contract tests cover result round-trip, a command that emits no events, and cleanup deleting results with their marks.
 
-#### Step 4.11: Tenant in domain messages
-Files: `execution_context.go`, `envelope.go`, `command.go`, `serialized_event.go`, `envelope_test.go`
-- [ ] Add `TenantID string` to execution context, envelopes, commands, and serialized events (P6).
-- [ ] Messages created in an execution context inherit its tenant, matching correlation ID propagation (P6).
-
-#### Step 4.12: Tenant in local stores
-Files: `saga_store.go`, `local/event_store.go`, `local/saga_store.go`, `tarotest/event_store_contract.go`, `tarotest/saga_store_contract.go`
-- [ ] Persist tenant IDs on events, stream rows, and sagas (P6).
-- [ ] Contract tests cover tenant round-trips and an event with no tenant reading back with none.
+#### Steps 4.11 and 4.12: dropped (P6)
+Nothing to do: spec v2.0.0 has no tenant, because tenancy belongs to the application, not the framework. The steps keep their numbers so that Step 4.13 keeps its own.
 
 #### Step 4.13: Spec case list
 Files: `tarotest/cases.go`, `tarotest/run.go`
@@ -603,7 +596,6 @@ Files: `http_api.go`, `http_api_test.go`
 - [ ] Errors are rendered with `ToHTTPResponse` (§22.3). An unknown route or command is 404, and a wrong method is 405
 - [ ] Tests on the local provider: a dispatch, a retried request is `duplicate`, a domain error with its context, an infrastructure error without it, migrate off by default
 - [ ] Repeating `x-command-id` returns 200 with `"status": "duplicate"` and the original response fields (P5).
-- [ ] `x-tenant-id` sets the tenant on the command execution context (P6).
 
 #### Step 9.6: Bank example, domain
 Files: `examples/go.mod`, `examples/bankaccount/account.go`, `examples/bankaccount/transfer.go`, `examples/bankaccount/account_test.go`
@@ -619,7 +611,6 @@ Files: `examples/bankaccount/saga.go`, `examples/bankaccount/projection.go`, `ex
 - [ ] `Register(builder, store)` registers everything; the caller picks the provider and mode
 - [ ] `go run ./cmd/bank` runs the spec scenario: open, deposit, transfer saga, projection query, correlation trace
 - [ ] Tests in both modes, including a failed transfer, a projection rebuild and the timeout refund
-- [ ] Verify a transfer's saga commands and stored events retain the tenant set by the request (P6).
 
 ### Phase 10: HTTP adapter (§26)
 
@@ -641,7 +632,7 @@ Files: `postgres/go.mod`, `postgres/doc.go`, `postgres/db.go`, `postgres/db_test
 - [ ] Add PostgreSQL 16 to `compose.yaml` on a non-default host port. Integration tests skip with a clear message when `DATABASE_URL` is unset.
 
 #### Step A.2: Schema and migrations
-Files: `postgres/migrate.go`, `postgres/migrations/0001_init.sql`, `postgres/migrations/0002_saga_version_result_tenant.sql`, `postgres/schema_test.go`
+Files: `postgres/migrate.go`, `postgres/migrations/0001_init.sql`, `postgres/migrations/0002_saga_version_result.sql`, `postgres/schema_test.go`
 - [ ] Copy the spec's `schema/postgres/` SQL files, embed them, and track applied migrations in `tarodomain_schema_migrations` (Schema).
 - [ ] Make repeated and concurrent migration safe using a PostgreSQL advisory lock.
 - [ ] Compare the live schema with `spec/schema/columns.json` in a schema test.
@@ -660,7 +651,7 @@ Files: `postgres/sequencer.go`, `postgres/sequencer_test.go`
 
 #### Step A.5: Remaining PostgreSQL stores
 Files: `postgres/saga_store.go`, `postgres/idempotency.go`, `postgres/snapshot_store.go`, `postgres/dead_letter.go`
-- [ ] Apply version-guarded saga saves (P1), persist processed-command results (P5), and preserve saga tenants (P6).
+- [ ] Apply version-guarded saga saves (P1) and persist processed-command results (P5).
 - [ ] Use idempotent writes with `ON CONFLICT` (§14.3).
 
 #### Step A.6: Provider and contract run
@@ -731,7 +722,7 @@ Files: `cloudflare/backend.go`, `cloudflare/d1.go`, `cloudflare/d1_backend_js.go
 - [ ] Source-scan test: no other file in the package calls a backend
 
 #### Step 11.3a: Schema
-Files: `cloudflare/migrate.go`, `cloudflare/migrations/0001_init.sql`, `cloudflare/migrations/0002_saga_version_result_tenant.sql`, `cloudflare/schema_test.go`
+Files: `cloudflare/migrate.go`, `cloudflare/migrations/0001_init.sql`, `cloudflare/migrations/0002_saga_version_result.sql`, `cloudflare/schema_test.go`
 - [ ] Copy the spec's `schema/d1/` SQL files, replacing the Rust migration source; compare with `spec/schema/columns.json` (Schema).
 - [ ] Keep `tarodomain_schema_migrations`; make repeated and concurrent migration safe.
 - [ ] Verify the migrated schema against the spec's column manifest.
@@ -749,7 +740,6 @@ Files: `cloudflare/event_store.go`, `cloudflare/rows.go`, `cloudflare/event_stor
 - [ ] Append in one batch, or staged in the active unit: a guard statement, the events with their stream versions, and the stream row. A conflict is `OPTIMISTIC_CONCURRENCY` with the stream, the expected version and the actual one (read again)
 - [ ] Stream, category and `$all` reads ordered by position. An `afterEventID` cursor resolves to its position, or to an ID comparison if its event was deleted
 - [ ] Inside a unit, stream reads, cross-stream reads, correlation reads and stream versions include the overlay's staged events
-- [ ] Persist tenant IDs on events and stream rows (P6).
 - [ ] Subscriptions: idempotent subscribe, ack only moves forward (one `UPDATE`, in append order), `RecordFailedAttempt`
 - [ ] `rows.go`: typed column readers shared by every adapter
 - [ ] Tests on SQLite
@@ -758,7 +748,7 @@ Files: `cloudflare/event_store.go`, `cloudflare/rows.go`, `cloudflare/event_stor
 Files: `cloudflare/snapshot_store.go`, `cloudflare/saga_store.go`, `cloudflare/idempotency.go`, `cloudflare/dead_letter.go`
 - [ ] Idempotent writes with `ON CONFLICT DO NOTHING` / `DO UPDATE` (§14.3)
 - [ ] Inside a unit, saga loads and idempotency checks read the overlay first
-- [ ] Version-guard saga saves, staged in the unit and checked at commit (P1); persist stored results with marks (P5) and saga tenants (P6).
+- [ ] Version-guard saga saves, staged in the unit and checked at commit (P1); persist stored results with marks (P5).
 - [ ] Deletes return their counts, and `DeadLetterStore.Write` its ID. A dead letter written inside a unit is staged and returns `0`, because its ID isn't known before the commit
 - [ ] The same semantics as the in-memory adapters, checked by the contract suites in Step 11.6
 

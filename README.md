@@ -2,7 +2,7 @@
 
 Go implementation of the [TaroDomain framework specification](spec/README.md): event sourcing, CQRS and DDD with strong or eventual consistency per command.
 
-The spec is a git submodule at [`spec/`](spec), pinned to commit `a9243e3`. Its upstream is [Taro-Teknologi-Indonesia/tarodomain](https://github.com/Taro-Teknologi-Indonesia/tarodomain). The [Rust](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) and [Dart](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart) implementations are the reference ports; the Rust plan (`docs/IMPLEMENTATION_PLAN.md` there) records the design decisions this port can reuse.
+The spec is a git submodule at [`spec/`](spec), pinned to tag `v2.0.0`. Its upstream is [Taro-Teknologi-Indonesia/tarodomain](https://github.com/Taro-Teknologi-Indonesia/tarodomain). The [Rust](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) and [Dart](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart) implementations are the reference ports; the Rust plan (`docs/IMPLEMENTATION_PLAN.md` there) records the design decisions this port can reuse.
 
 **Status:** the core's contracts (errors, domain primitives, persistence and bus interfaces), the in-memory provider and the provider contract suites are done; the framework itself (event sourcing, commands, projections, sagas) is next. The [implementation plan](docs/IMPLEMENTATION_PLAN.md) holds the roadmap, the step checklists and the places where Go differs from the spec.
 
