@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–5 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18 and 5.1–5.3 are complete). Next, Step 6.1. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–5 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3 and 6.1 are complete). Next, Step 6.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -445,12 +445,12 @@ Files (also edited: `tarotest/cases.go`, which takes `repository.snapshot-failur
 
 #### Step 6.1: Handlers, registry and results
 Files: `command_handler.go`, `command_registry.go`, `command_result.go`, `command_registry_test.go`
-- [ ] `CommandHandler[C]`: `Handle(ctx, CommandMessage[C]) error`, and `CommandHandlerFunc[C]`
-- [ ] `CommandContext`: the pipeline's consistency and event bus. `RepositoryFor[A](commandContext)` for registered aggregates (`AGGREGATE_NOT_REGISTERED` otherwise), through a `RepositoryRegistry` of factories from the pipeline's bus to a `Repository[A]`
-- [ ] `CommandRegistry`: `RegisterCommand[C](registry, factory, options...)` by name, with an optional consistency override; a second handler for a command is `INVALID_CONFIGURATION`. `Resolve` returns a `CommandRegistration`; `Deserialize(SerializedCommand) (AnyCommand, error)` (§4.3). An unknown command is `COMMAND_HANDLER_NOT_REGISTERED`, and data that doesn't fit is `COMMAND_VALIDATION`
-- [ ] `CommandDispatchResult { CommandID, Status (Dispatched | Duplicate), Events }` and `BatchDispatchResult { Outcomes, Skipped }`
-- [ ] Give `CommandDispatchResult` a stored representation containing the command ID and each event's ID, type, stream, and version; store it with the idempotency mark and return it for duplicates (P5).
-- [ ] Tests: registration, duplicate, unknown command, deserialize, a pointer command type is rejected
+- [x] `CommandHandler[C]`: `Handle(ctx, CommandMessage[C]) error`, and `CommandHandlerFunc[C]`
+- [x] `CommandContext`: the pipeline's consistency and event bus. `RepositoryFor[A](commandContext)` for registered aggregates (`AGGREGATE_NOT_REGISTERED` otherwise), through a `RepositoryRegistry` of factories from the pipeline's bus to a `Repository[A]` (`RegisterRepository[A]`; a second one for `A` is `INVALID_CONFIGURATION`)
+- [x] `CommandRegistry`: `RegisterCommand[C](registry, factory, options...)` by name, with an optional consistency override (`CommandConsistency`) and handler name for the mark (`CommandHandlerName`, default the command name); a second handler for a command is `INVALID_CONFIGURATION`. `Resolve` returns a `CommandRegistration`, whose `Handle` makes a fresh handler per call; `Deserialize(SerializedCommand) (AnyCommand, error)` (§4.3). An unknown command is `COMMAND_HANDLER_NOT_REGISTERED`, and data that doesn't fit is `COMMAND_VALIDATION`
+- [x] `CommandDispatchResult { Status (CommandProcessed | CommandDuplicate, the spec's `processed` / `duplicate`), CommandID, Events []EventRef }` and `BatchDispatchResult { Outcomes, Skipped }` (`Skipped` holds the IDs of the commands not run)
+- [x] Give `CommandDispatchResult` a stored representation containing the command ID and each event's ID, type, stream, and version; store it with the idempotency mark and return it for duplicates (P5). `Stored().Encode()` writes it; `DuplicateOf(commandID, stored)` answers a repeat
+- [x] Tests: registration, duplicate, unknown command, deserialize, a pointer command type is rejected
 
 #### Step 6.2: ConcurrencyChecker
 Files: `concurrency_checker.go`, `concurrency_checker_test.go`
@@ -462,7 +462,7 @@ Files: `concurrency_checker.go`, `concurrency_checker_test.go`
 Files: `pipeline.go`, `dispatcher.go`
 - [ ] One `CommandPipeline` type for both modes (§11.1–11.2). Strong: retry → unit of work → execution context for the command → idempotency check → fresh handler → `Handle` → mark processed, all in one unit. Eventual: the same without the unit by default, but when the provider supports units of work each attempt uses one so append and mark commit together and the eventual bus publishes after commit (P3). Inside an active unit it joins and doesn't retry on its own.
 - [ ] A command already processed returns `Duplicate` without running the handler. Idempotency is checked again on every attempt
-- [ ] `Events` in the result come from a recording wrapper around the bus, made fresh for each attempt, so a failed attempt reports nothing. A duplicate restores the first dispatch result, including events (P5).
+- [ ] `Events` in the result come from a recording wrapper around the bus, made fresh for each attempt, so a failed attempt reports nothing. A `DomainEvent` carries no stream ID or version, so the recorder also needs them from the repository's save (for example a recorder in the `ctx` that `Save` reports `NewEventRef(streamID, version, event)` to); settle this here, touching the repositories if needed. A duplicate restores the first dispatch result, including events (P5).
 - [ ] `CommandDispatcher`: routes by the registration's consistency, else the default (§11.3); `Dispatch(ctx, command)`, `DispatchAll(ctx, commands, continueOnError)`, `CanDispatch`
 - [ ] A command dispatched inside an active unit joins it without beginning, committing, or rolling back its own unit (P15). Every strong command's mark, nested or not, is written in the same unit as its events (P17).
 - [ ] No retry happens inside an active unit: conflicts in nested commands or versioned saga saves propagate to the outermost retry, which reruns the whole attempt (P16).
