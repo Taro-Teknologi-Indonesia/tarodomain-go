@@ -1,10 +1,10 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.15 are complete). Next, complete Steps 4.16 and 4.17, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.15 are complete). Next, complete Steps 4.16–4.18, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
-- Follow the execution order below: 0, 4.9–4.17 (4.11 and 4.12 dropped), 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
+- Follow the execution order below: 0, 4.9–4.18 (4.11 and 4.12 dropped), 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
 - Work one step at a time. Each step should create or edit **1–5 files, tests included**. If a step needs more files, split it here first, then write the code.
 - Tick a step's boxes as each item lands, and update the status line above when a phase finishes.
 - A test that needs the local provider goes in the external test package (`package tarodomain_test`), because `local` imports the core (see Risks: import cycles). Other unit tests may sit in `package tarodomain`.
@@ -77,7 +77,7 @@ Kernel        errors.go error_codes.go error_report.go uuid.go clock.go backoff.
 Domain        metadata.go envelope.go execution_context.go value_object.go aggregate_id.go
               event.go serialized_event.go command.go aggregate.go
 Persistence   stream_ids.go event_store_adapter.go snapshot_store.go saga_store.go
-              idempotency.go dead_letter_store.go unit_of_work.go provider.go
+              idempotency.go dead_letter_store.go lease_store.go unit_of_work.go provider.go
 Event bus     event_bus.go in_memory_bus.go
 Event sourcing event_registry.go event_store.go
 Repository    repository.go event_sourced_repository.go state_repository.go
@@ -409,6 +409,14 @@ Files: `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`
 - [ ] `SagaStoreAdapter.Fail` takes an expected version (§9.1: `fail(sagaType, sagaId, reason, expectedVersion?)`); zero means unversioned. A versioned fail on a saga at another version is `OPTIMISTIC_CONCURRENCY` and leaves it unchanged (P11; the timeout scheduler of Step 8.4 uses it)
 - [ ] Contract test `saga-store.versioned-fail-conflicts`, out of the pending list
 
+#### Step 4.18: Lease store
+Files (also edited: `tarotest/run.go`, which adds the suite to `Suites()`): `lease_store.go`, `local/lease_store.go`, `tarotest/lease_contract.go`, `tarotest/cases.go`
+- [ ] `LeaseStore` (§24.4.2): `Acquire(ctx, name, holder, ttl) (bool, error)`, `Renew(ctx, name, holder, ttl) (bool, error)`, `Release(ctx, name, holder) error`. The doc comments pin down the rules: `Acquire` succeeds on a free or expired lease, and for the holder already holding it, where it extends the lease; `Renew` returns `false` once another holder has taken the lease; `Release` by anyone but the holder changes nothing. A lease saves duplicate work but is not a lock: each leased job must stay correct when two runs overlap after a lease expires
+- [ ] An optional `LeaseProvider` interface (`CreateLeaseStore() (LeaseStore, error)`), so `Provider` is unchanged and a provider without leases skips the suite, as the unit of work suite does. Expiry is measured on the provider's clock (`ClockProvider`), so tests can drive it with `ManualClock`
+- [ ] `local.LeaseStore` in its own table, on the database's clock; `local.Provider` implements `LeaseProvider`
+- [ ] `LeaseContract` with the five cases, each named by its ID: `leases.acquire-free`, `leases.acquire-held-refused`, `leases.acquire-expired`, `leases.renew-lost`, `leases.release`. It needs a provider whose clock the suite can move; where it can't (no `ClockProvider` with a settable clock), the expiry cases wait out a short TTL instead
+- [ ] The five cases leave the pending list
+
 ### Phase 5: Event sourcing (§3.3–3.4, §6, §7)
 
 #### Step 5.1: Event registry and upcasters
@@ -684,7 +692,7 @@ Files: `postgres/saga_store.go`, `postgres/idempotency.go`, `postgres/snapshot_s
 
 #### Step A.6: Provider and contract run
 Files: `postgres/lease.go`, `postgres/provider.go`, `postgres/contract_test.go`, `.github/workflows/ci.yml`
-- [ ] Implement leases in `tarodomain_locks`, storing holder and `expires_at` in Unix milliseconds.
+- [ ] Implement `LeaseStore` (Step 4.18) in `tarodomain_locks`, storing holder and `expires_at` in Unix milliseconds; the provider implements `LeaseProvider`, so `RunAll` runs the lease contract.
 - [ ] Add `postgres.NewProvider(pool, options)`: strong bus is in memory; eventual bus is pluggable (Phase B).
 - [ ] Pass `tarotest.RunAll` on PostgreSQL 16, and run it in CI with a PostgreSQL service.
 
@@ -692,7 +700,7 @@ Files: `postgres/lease.go`, `postgres/provider.go`, `postgres/contract_test.go`,
 
 #### Step B.1: Leased worker loop
 Files: `worker.go`, `worker_test.go`
-- [ ] The core worker runs the sequencer when supported, catch-up, and timeouts on an interval and when woken; it runs cleanup daily. Each job requires a lease through a `Leases` interface.
+- [ ] The core worker runs the sequencer when supported, catch-up, and timeouts on an interval and when woken; it runs cleanup daily. Each job requires a lease from the provider's `LeaseStore` (Step 4.18); a provider without `LeaseProvider` can't run the worker, which is `INVALID_CONFIGURATION`.
 - [ ] Log failed jobs and retry them next round; stop cleanly when the worker context ends.
 - [ ] With `ManualClock`, prove two workers never run the same job concurrently and a wake-up starts catch-up early.
 
@@ -793,8 +801,8 @@ Files: `cloudflare/queue_bus.go`, `cloudflare/queue_js.go`, `cloudflare/provider
 Files: `cloudflare/worker.go`, `cloudflare/worker_js.go`, `cloudflare/lease.go`, `cloudflare/worker_test.go`
 - [ ] `cloudflare.Serve(framework, provider, options)` (`worker_js.go`): registers the queue consumer and the cron task without blocking, then serves the `tarohttp` handler through `workers.Serve` (design table)
 - [ ] Queue: runs `HandleEvents` on the batch, then per message `Ack`, or `Retry` with the delay from `RetryPolicy` and the message's attempt count (whole seconds, at least one). A non-retryable error was already dead-lettered by `HandleEvents`, so its message is acknowledged; a body that isn't an event is logged and acknowledged (§10.5)
-- [ ] Scheduled: the cron expression picks `RunScheduled` (catch-up, then timeouts) or `RunCleanup` (`CleanupCron`, daily at 03:00 UTC by default). Each job holds a lease in `tarodomain_locks` (5 minutes at most), so an overlapping run skips
-- [ ] `worker.go` holds the pure parts (outcome → ack or retry, cron selection), tested natively with the leases: lease expiry and takeover, a held lease skipping a run, a garbage message
+- [ ] Scheduled: the cron expression picks `RunScheduled` (catch-up, then timeouts) or `RunCleanup` (`CleanupCron`, daily at 03:00 UTC by default). Each job holds a lease from the D1 `LeaseStore` (Step 4.18) in `tarodomain_locks` (5 minutes at most), so an overlapping run skips. `lease.go` implements it, and the provider implements `LeaseProvider`, so the harness runs the lease contract
+- [ ] `worker.go` holds the pure parts (outcome → ack or retry, cron selection), tested natively: a held lease skipping a run, a garbage message (lease expiry and takeover are the lease contract's)
 - [ ] The backpressure time budget stays the core's 25 s default; check it against the Workers CPU limits for Cron Triggers when implementing
 
 #### Step 11.8: Contract harness in workerd

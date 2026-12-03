@@ -301,7 +301,7 @@ var pendingSteps = map[string][]string{
 	"A.4": {
 		"event-store.unpositioned-not-read", "sequencer.positions-in-commit-order", "sequencer.overlapping-runs",
 	},
-	"B.1": {
+	"4.18": {
 		"leases.acquire-free", "leases.acquire-held-refused", "leases.acquire-expired", "leases.renew-lost",
 		"leases.release",
 	},
