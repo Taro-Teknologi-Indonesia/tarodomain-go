@@ -1,10 +1,10 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and pinning `spec/` to `v2.0.1`; Steps 1.1–4.10 are complete). Next, complete Steps 4.11–4.13, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 are complete). Next, complete Steps 4.13–4.15, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
-- Follow the execution order below: 0, 4.9–4.13, 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
+- Follow the execution order below: 0, 4.9–4.15 (4.11 and 4.12 dropped), 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
 - Work one step at a time. Each step should create or edit **1–5 files, tests included**. If a step needs more files, split it here first, then write the code.
 - Tick a step's boxes as each item lands, and update the status line above when a phase finishes.
 - A test that needs the local provider goes in the external test package (`package tarodomain_test`), because `local` imports the core (see Risks: import cycles). Other unit tests may sit in `package tarodomain`.
@@ -109,7 +109,7 @@ The spec assumes JavaScript in places. These rows are where the Go port delibera
 | Events carry `correlationId` and `causationId` (§28.1) | Plus an optional `CommandCausationID`: for an event raised by a command, that command's own causation ID. Omitted from JSON when empty. **(Rust)** | Commands aren't stored, so without it `CorrelationTrace` can't link a command to the event that caused it. |
 | `ValueObject<T>`: deep freeze, `equals`, `compareTo`, `with(mutator)` (§2.3) | `NewValueObject[T](value, validate)` returns an immutable `ValueObject[T]` with `Value()`, `Equal` and `With(f)`, which validates again. `Compare` exists only through `cmp.Ordered` helpers. | Unexported fields give immutability. `INCOMPARABLE_VALUE` stays in the code list for completeness. |
 | `AggregateId` subclasses (§2.4) | `AggregateID` wraps a `UUID`. `ID[Tag]` is a generic typed ID; a domain declares `type AccountID = tarodomain.ID[accountTag]`. Repositories take the untyped `AggregateID` (`id.Untyped()`). | Mixing two ID types in commands, events and domain methods is a compile error, without code generation. |
-| A `FrameworkError` subclass per code (§22) | One `*Error { Code, Category, Message, Context, cause }` with `Unwrap`. `ErrorCode` lists the 51 codes; user codes are made with `NewDomainError("INSUFFICIENT_FUNDS", …)` and its siblings per category. `errors.Is(err, tarodomain.ErrCode(…))` matches on the code. | Idiomatic Go. Callers can match on `Code`, and user code can still add its own. |
+| A `FrameworkError` subclass per code (§22) | One `*Error { Code, Category, Message, Context, cause }` with `Unwrap`. `ErrorCode` lists the 53 codes; user codes are made with `NewDomainError("INSUFFICIENT_FUNDS", …)` and its siblings per category. `errors.Is(err, tarodomain.ErrCode(…))` matches on the code. | Idiomatic Go. Callers can match on `Code`, and user code can still add its own. |
 | `shouldRetry` for errors outside the hierarchy (§22.1) | Same: any error that isn't an `*Error` is infrastructure and retried. **Departure:** `context.Canceled` and `context.DeadlineExceeded` are never retried and never dead-lettered; retry loops and sleeps return them at once. | In Go, cancellation is how a caller stops work. Retrying or quarantining a cancelled call would be wrong. |
 | `toSnapshot()` from own enumerable properties (§5.4) | An optional `Snapshotter` interface: `SnapshotState() (any, error)` and `RestoreSnapshotState(json.RawMessage) error`. Validation fails the build if `SnapshotEvery` applies to an event-sourced aggregate that doesn't implement it, unless that aggregate sets `SnapshotEvery(0)`. **(Rust)** | No reflection over fields, and the global `SnapshotEvery` never silently skips an aggregate. |
 | `loadFromHistory(events, snapshotVersion?)` (§5.1) | `LoadFromHistory(aggregate, events)` continues from the current version, which `RestoreSnapshot` sets. **(Rust)** | Only one place sets the version. |
@@ -150,11 +150,11 @@ The spec assumes JavaScript in places. These rows are where the Go port delibera
 #### Step 0.1: Repository and spec
 Files: `.gitmodules` (plus the spec submodule's gitlink), `.gitignore`, `LICENSE`, `README.md`, `go.mod`, `doc.go`
 - [x] `git init` on branch `main`
-- [x] Spec added as the `spec/` submodule, pinned to `a9243e3`
+- [x] Spec added as the `spec/` submodule, pinned to `a9243e3` (v1.0)
 - [x] `.gitignore` for build output, local SQLite files and `.env*`
 - [x] `LICENSE`: MIT, the same as the spec
 - [x] `go.mod` (`github.com/Taro-Teknologi-Indonesia/tarodomain-go`, Go 1.24) and `doc.go`
-- [ ] Move `spec/` to tag `v2.0.1` (v2.0.1 only fixes `tla-id/cek.sh`; the spec and schema are the same as v2.0.0).
+- [x] Move `spec/` to tag `v2.0.0`: the tag as released again at `d7ecee8`, without the tenant. The first `v2.0.0` and `v2.0.1` were taken back; a clone that fetched them needs `git fetch --tags --force`
 - The skeleton's first build is in Step 0.3, once the dev container exists
 
 #### Step 0.2: Plan
@@ -187,7 +187,7 @@ Files: `Makefile`, `.editorconfig`, `.github/workflows/ci.yml`, `README.md`
 #### Step 1.1: Error categories and codes
 Files: `error_codes.go`, `errors.go`, `errors_test.go`
 - [x] `ErrorCategory` (`Domain`, `Concurrency`, `Infrastructure`, `Configuration`) with `Retryable()` and `HTTPStatus()` (400 / 409 / 500 / 500)
-- [x] `ErrorCode`: all 51 codes of §22.2 as constants, with `String()`, `ParseErrorCode` and `Category()`
+- [x] `ErrorCode`: all 51 codes of v1.0's §22.2 as constants (v2.0's two new codes are Step 4.14), with `String()`, `ParseErrorCode` and `Category()`
 - [x] `*Error { Code, Category, Message, Context map[string]any }` with `Error()`, `Unwrap()`, `Retryable()`, `HTTPStatus()`, `WithContext(key, value)` and `WithCause(err)`. `With…` return a copy, so a shared error value is never changed
 - [x] One constructor per code that carries context, e.g. `OptimisticConcurrency(streamID, expected, actual)`; `NewError(code, message)` for the rest
 - [x] User codes: `NewDomainError(code, message)` and one sibling per category
@@ -380,6 +380,17 @@ Nothing to do: spec v2.0.0 has no tenant, because tenancy belongs to the applica
 Files: `tarotest/cases.go`, `tarotest/run.go`
 - [ ] Read `spec/cases/cases.json` with `encoding/json`.
 - [ ] `RunAll` fails if a listed case has no test or a test refers to a case absent from the list.
+
+#### Step 4.14: Spec v2 error codes
+Files: `error_codes.go`, `errors_test.go`
+- [ ] Add `SAGA_EVENT_EARLY` (concurrency, so retryable; P9, P19) and `SAGA_STEPS_UNDECLARED` (configuration; P9): §22.2 has 53 codes
+- [ ] Move `COMMAND_ALREADY_PROCESSED` from concurrency to domain, so it is no longer retryable (P5)
+- [ ] Tests: the code count per category, both new codes' categories, and `COMMAND_ALREADY_PROCESSED` not retryable
+
+#### Step 4.15: Load events by ID
+Files: `event_store_adapter.go`, `local/event_store.go`, `tarotest/event_store_contract.go`
+- [ ] `EventStoreAdapter.LoadByIDs(ctx, []UUID) ([]SerializedEvent, error)` (§3.2), for dead-letter replay (§21.2) and the SQS wake-up (§24.4.3). Events come back in the order the IDs were given; an ID with no event is skipped
+- [ ] Contract tests: the given order (not append order), a missing ID, an empty list, the same ID twice
 
 ### Phase 5: Event sourcing (§3.3–3.4, §6, §7)
 
@@ -748,7 +759,7 @@ Files: `cloudflare/event_store.go`, `cloudflare/rows.go`, `cloudflare/event_stor
 Files: `cloudflare/snapshot_store.go`, `cloudflare/saga_store.go`, `cloudflare/idempotency.go`, `cloudflare/dead_letter.go`
 - [ ] Idempotent writes with `ON CONFLICT DO NOTHING` / `DO UPDATE` (§14.3)
 - [ ] Inside a unit, saga loads and idempotency checks read the overlay first
-- [ ] Version-guard saga saves, staged in the unit and checked at commit (P1); persist stored results with marks (P5).
+- [ ] Version-guard saga saves, staged in the unit and checked at commit (P1), and persist stored results with marks (P5).
 - [ ] Deletes return their counts, and `DeadLetterStore.Write` its ID. A dead letter written inside a unit is staged and returns `0`, because its ID isn't known before the commit
 - [ ] The same semantics as the in-memory adapters, checked by the contract suites in Step 11.6
 
