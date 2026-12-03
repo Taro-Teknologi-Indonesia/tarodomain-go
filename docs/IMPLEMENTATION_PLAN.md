@@ -1,10 +1,11 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phase 0 done except CI's first green run; Phases 1–4 done (Steps 1.1–4.8), next is Step 5.1. Written 2026-11-17; revised the same day: the one platform adapter for now is Cloudflare (Phase 11), and the SQL provider and the native worker loop moved out of scope; every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0 follow-ups are the first green CI run and pinning `spec/` to `v2.0.0`; Steps 1.1–4.8 are complete). Next, complete Steps 4.9–4.13, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v1.0](../spec/README.md) at commit `a9243e3` (the `spec/` submodule), the same commit the [Rust port](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) implements. The Rust port's [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
-- Work one step at a time, in order. Each step creates or edits **1–5 files, tests included**. If a step turns out to need more files, split it here first, then write the code.
+- Follow the execution order below: 0, 4.9–4.13, 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
+- Work one step at a time. Each step should create or edit **1–5 files, tests included**. If a step needs more files, split it here first, then write the code.
 - Tick a step's boxes as each item lands, and update the status line above when a phase finishes.
 - A test that needs the local provider goes in the external test package (`package tarodomain_test`), because `local` imports the core (see Risks: import cycles). Other unit tests may sit in `package tarodomain`.
 - Every command in this plan runs inside the dev container: `./dev <command>`, or a shell from `./dev`. Nothing is installed on the host (Decisions).
@@ -29,16 +30,18 @@ Status: Phase 0 done except CI's first green run; Phases 1–4 done (Steps 1.1�
 2. **`local`**: the spec's LocalProvider (§24), in memory, for tests and local development.
 3. **`tarotest`**: the contract test suites every provider must pass.
 4. **`tarohttp`**: a `net/http` handler over the core's HTTP API (§26). A Cloudflare Worker serves the same handler.
-5. **`cloudflare`**: the spec's CloudflareProvider (§24.2–24.3) and CloudflareWorker (§26.1), for Go compiled to WebAssembly. D1 stores everything, Queues deliver events in eventual mode, and Cron Triggers run catch-up, saga timeouts and cleanup. This is the one platform adapter for now.
-6. **`examples`**: the spec's BankAccount / TransferMoney example, as a library, a command-line scenario and a Cloudflare Worker.
+5. **`cloudflare`**: the spec's CloudflareProvider (§24.2–24.3) and CloudflareWorker (§26.1), for Go compiled to WebAssembly. D1 stores everything, Queues deliver events in eventual mode, and Cron Triggers run catch-up, saga timeouts and cleanup.
+6. **`examples`**: the spec's BankAccount / TransferMoney example, as a library, a command-line scenario, an AWS server, and a Cloudflare Worker.
+7. **`postgres` and `sqs`**: optional nested modules for the PostgreSQL provider and AWS SQS event transport. The server deployment uses ECS Fargate, RDS PostgreSQL, and SQS; it does not use the spec's DynamoDB or Lambda design.
+8. **`worker`**: a core worker loop that runs sequencing, catch-up, timeouts, and cleanup under provider leases.
 
 ## Decisions
 
 - **Every tool lives in a container; the host stays clean (decided 2026-11-17).** Go, staticcheck, make, Node.js and wrangler are installed in one dev image (`Dockerfile.dev`), never on the laptop. The host needs only a container engine with the `docker` CLI, git and an editor. The engine on the dev machine is [Kiri](https://runkiri.com) (the `kiri` Docker context); the repo files stay engine-neutral (a plain `compose.yaml` and the docker CLI), so any engine that speaks the Docker Engine API runs them. `./dev` is a small POSIX shell script that runs a command, or an interactive shell, in the `dev` service with the repo mounted. No dev-container integration (decided 2026-11-17): the editor edits the repo folder on the host, which the container mounts, and every compile, test and lint runs through `./dev`. CI builds the same image and runs the same commands in it, so there is one definition of the toolchain.
-- **The root module depends on the standard library only.** UUIDv7, JSON, hashing, logging (`log/slog`), SQL (`database/sql`) and HTTP (`net/http`) are all there. Code that needs a third-party module (the Cloudflare adapter, the examples) lives in a nested module with its own `go.mod` and a `replace` directive pointing at the repo root. An application that imports `tarodomain` therefore pulls in nothing else.
+- **The root module depends on the standard library only.** UUIDv7, JSON, hashing, logging (`log/slog`), SQL (`database/sql`) and HTTP (`net/http`) are all there. Code that needs a third-party module (the Cloudflare, PostgreSQL and SQS adapters, and the examples) lives in a nested module with its own `go.mod` and a `replace` directive pointing at the repo root. An application that imports `tarodomain` therefore pulls in nothing else.
 - **Two targets: native and `GOOS=js GOARCH=wasm`.** Go has no first-party Workers runtime; a Go Worker is a WebAssembly module started by JavaScript glue. The core, `local`, `tarotest` and `tarohttp` must build for both, and CI checks that on every push. Tests run natively; the wasm target is only built, except for the contract harness, which runs inside workerd (Step 11.8).
 - **Workers glue: [`workers-go`](https://github.com/syumai/workers-go), standard Go compiler.** It serves an `http.Handler` as the fetch handler and wraps Queues and Cron Triggers. It calls itself experimental, so the adapter uses a small part of it (`workers.Serve`, `cloudflare.GetBinding`, `queues`, `cron`) and pins its version. Its D1 `database/sql` driver has no transactions and no batch (checked 2026-11-17), so the adapter talks to D1 itself through `syscall/js`. TinyGo is the fallback if the standard compiler's module is too large or too slow to start (Risks).
-- **Adapters are separate modules.** A platform adapter implements `Provider` in its own nested module, so its dependencies never reach the core. Cloudflare is the first; others (SQL on `database/sql`, AWS) can follow the same shape.
+- **Adapters are separate modules.** A provider implements `Provider` in its own nested module, so its dependencies never reach the core. PostgreSQL and Cloudflare implement storage; SQS is a transport module.
 - **Go 1.24 is the minimum**, as `go.mod` already says. The plan uses generics, generic type aliases and `log/slog`. It does not use `testing/synctest`, which is still experimental in 1.24.
 - **`context.Context` is the request-scoped storage (§5.5).** Every method that does I/O, raises an event or reads the time takes a `ctx` first. The `ExecutionContext`, the active unit of work, the clock and the saga mailbox travel in it. This replaces the Rust port's task-locals.
 - **One flat core package.** Everything in Goal 1 is `package tarodomain` at the repo root, one file per concept. Go forbids import cycles, the builder needs every layer, and users get a single import. The spec's layers (§1.3) are kept by review, not by package boundaries. See Open questions.
@@ -47,7 +50,7 @@ Status: Phase 0 done except CI's first green run; Phases 1–4 done (Steps 1.1�
 - **Errors are one `*tarodomain.Error` type** with a `Code`, working with `errors.Is` and `errors.As` (§22, and the design table).
 - **Time is `time.Time` in UTC, cut to milliseconds**, behind an injectable `Clock`. JSON is `encoding/json`; event data, snapshot and saga state are `json.RawMessage` at the storage boundary.
 - **Publishing.** A Go module is consumed through its git tags, so there is nothing to publish separately. While the repo is private, consumers set `GOPRIVATE=github.com/Taro-Teknologi-Indonesia/*`. Tags stay `v0.x` until the contract suites pass on every provider and one application runs on the framework.
-- **Out of scope for now:** a SQL provider for servers outside Cloudflare (SQLite / PostgreSQL on `database/sql`), the native background worker loop that would go with it, the AWS provider (§24.4, §26.2, §27.3), and the §26.3 template generators, which `examples/cmd/bank-worker` replaces as the template to copy. `Provider.ProviderType()` returns a string, so each can be added later as its own nested module.
+- **Out of scope:** the spec's DynamoDB and Lambda deployment and the §26.3 template generators, which `examples/cmd/bank-worker` replaces as the template to copy. The AWS deployment in Phase C deliberately uses ECS Fargate, RDS PostgreSQL and SQS; Cloudflare follows it.
 
 ## Repository layout
 
@@ -58,11 +61,14 @@ Status: Phase 0 done except CI's first green run; Phases 1–4 done (Steps 1.1�
 | `local/` | root | In-memory provider | 4 |
 | `tarotest/` | root | Contract test suites | 4 |
 | `tarohttp/` | root | `net/http` handler | 10 |
+| `postgres/` | nested | PostgreSQL provider and migrations | A |
+| `sqs/` | nested | AWS SDK for Go v2 SQS event bus and listener | B |
+| `worker.go` | root | Leased background worker loop | B |
 | `cloudflare/` | nested | Cloudflare provider and Worker entry points: D1, Queues, Cron Triggers | 11 |
 | `cloudflare/harness/` | nested (same module) | A Worker that runs the contract suites inside workerd against a local D1 | 11 |
-| `examples/` | nested | `bankaccount` (library), `cmd/bank` (scenario), `d1balances` and `cmd/bank-worker` (the same domain on Cloudflare) | 9, 11 |
+| `examples/` | nested | `bankaccount` (library), `cmd/bank` (scenario), `pgbalances`, `d1balances`, `cmd/bank-server`, and `cmd/bank-worker` | 9, A–C, 11 |
 
-Import direction: `local → tarodomain`, `tarotest → tarodomain`, `tarohttp → tarodomain`, `cloudflare → tarodomain` (and `tarohttp`, `tarotest`). The core imports none of them; its external tests (`package tarodomain_test`) import `local` and `tarotest`.
+Import direction: `local`, `tarotest`, `tarohttp`, `postgres`, and `sqs` → `tarodomain`; `cloudflare` → `tarodomain` (and `tarohttp`, `tarotest`). The core imports none of them; its external tests (`package tarodomain_test`) import `local` and `tarotest`.
 
 Core file map (root package), following the spec's layers (§1.2–1.3):
 
@@ -130,8 +136,8 @@ The spec assumes JavaScript in places. These rows are where the Go port delibera
 | Unit of work reads its own writes (§11.4) | The unit of work contract requires only what the framework reads back inside a unit: a stream's version and events, a saga, idempotency marks. D1 shows no more than that before the commit. **(Rust)** | Snapshots, subscriptions, dead letters and counts are never read back inside a unit, and staging them for reading would copy half of SQL. |
 | D1 `loadAll … ORDER BY event_id` (§24.3) | D1 orders by an `AUTOINCREMENT` position column. **(Rust)** | Event IDs don't order events within one millisecond. D1 runs one write at a time, so insert order is commit order. |
 | D1 append: `UPDATE streams … WHERE version = expected` inside the batch (§24.3) | The unique `(stream_id, stream_version)` key detects the conflict: a stale writer inserts a version that already exists, so the batch fails and rolls back. A guard statement also fails the batch when the expected version is ahead of the stream. The error becomes `OPTIMISTIC_CONCURRENCY`. **(Rust)** | An `UPDATE` that matches no row isn't an error, so on its own it would let the batch commit. |
-| `stream_events` and `schema_migrations` tables (§27.1) | `stream_events` is folded into `events` (`stream_id`, `stream_version`, unique together). `subscriptions` adds `last_position`, `failed_event_id` and `failed_attempts`. One extra table, `locks`, holds job leases. The schema is the Rust `tarodomain-cloudflare` crate's, table for table. **(Rust)** | One D1 database can then be served by a Worker of either port. |
-| `initialize()` runs D1 migrations; `POST /migrate` (§24.2, §26.1) | The migrations are embedded in the package (`embed`) and tracked in `schema_migrations`. `Initialize` applies any missing ones once per isolate. `POST /migrate` is off unless the app turns it on. **(Rust)** | Deploying needs no separate migration step, and an open migrate endpoint isn't exposed by default. |
+| `stream_events` and schema migration tables (§27.1) | `stream_events` is folded into `events` (`stream_id`, `stream_version`, unique together). `subscriptions` adds `last_position`, `failed_event_id` and `failed_attempts`. One extra table, `locks`, holds job leases. The schema is the Rust `tarodomain-cloudflare` crate's, table for table. **(Rust)** | One D1 database can then be served by a Worker of either port. |
+| `initialize()` runs D1 migrations; `POST /migrate` (§24.2, §26.1) | The migrations are embedded in the package (`embed`) and tracked in `tarodomain_schema_migrations`. `Initialize` applies any missing ones once per isolate. `POST /migrate` is off unless the app turns it on. **(Rust)** | Deploying needs no separate migration step, and an open migrate endpoint isn't exposed by default. |
 | Queue transports and the strong bus on Cloudflare (§10.5, §24.2) | Transport `"queue"` is the queue bus (the default for eventual mode) and `"in_memory"` the in-process bus (the default for strong mode). **(Rust)** | Strong mode must deliver inside the command's unit of work, which a queue can't do. |
 | Queue consumer: `message.retry({ delaySeconds })` (§10.5) | Same, with the delay from `RetryPolicy` and the attempt count from the message itself. **(Rust)** | Queues already count attempts, so no extra table is needed. |
 | `CloudflareWorker.export → { fetch, queue, scheduled }` (§26.1) | `cloudflare.Serve(framework, options)` registers the queue consumer and the cron task without blocking, then serves the `tarohttp` handler. It is called from the Worker's `main`. | A Go Worker is a `main` package that registers handlers with the glue; there is no export object. |
@@ -148,6 +154,7 @@ Files: `.gitmodules` (plus the spec submodule's gitlink), `.gitignore`, `LICENSE
 - [x] `.gitignore` for build output, local SQLite files and `.env*`
 - [x] `LICENSE`: MIT, the same as the spec
 - [x] `go.mod` (`github.com/Taro-Teknologi-Indonesia/tarodomain-go`, Go 1.24) and `doc.go`
+- [ ] Move `spec/` to tag `v2.0.0`.
 - The skeleton's first build is in Step 0.3, once the dev container exists
 
 #### Step 0.2: Plan
@@ -354,6 +361,33 @@ Files: `tarotest/provider_contract.go`, `tarotest/run.go`, `local/contract_test.
 - [x] The local provider passes every suite, also with its database's clock stopped. Mutations (cursor reads by ID instead of position; a rollback that commits) each fail a suite
 - [x] README: package table with status
 
+#### Step 4.9: Versioned saga records and compensation storage
+Files: `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`
+- [ ] Add `SagaRecord.Version` and `SagaSaveInput.ExpectedVersion`; zero means a new saga (P1).
+- [ ] Persist `SagaRecord.Compensations` and `SagaSaveInput.Compensations` separately from `State`, as step names ordered oldest first (P7).
+- [ ] Reject stale saves with `OPTIMISTIC_CONCURRENCY` and `sagaType`, `sagaId`, expected version, and actual version. `Complete` and `Fail` increment the version (P1).
+- [ ] Contract tests prove stale saves conflict without overwriting the winner and every successful save increments once.
+
+#### Step 4.10: Idempotency result storage
+Files: `idempotency.go`, `local/idempotency.go`, `tarotest/idempotency_contract.go`
+- [ ] `MarkProcessed` stores the result (`json.RawMessage`); add `GetResult(ctx, commandID)` (P5).
+- [ ] Contract tests cover result round-trip, a command that emits no events, and cleanup deleting results with their marks.
+
+#### Step 4.11: Tenant in domain messages
+Files: `execution_context.go`, `envelope.go`, `command.go`, `serialized_event.go`, `envelope_test.go`
+- [ ] Add `TenantID string` to execution context, envelopes, commands, and serialized events (P6).
+- [ ] Messages created in an execution context inherit its tenant, matching correlation ID propagation (P6).
+
+#### Step 4.12: Tenant in local stores
+Files: `saga_store.go`, `local/event_store.go`, `local/saga_store.go`, `tarotest/event_store_contract.go`, `tarotest/saga_store_contract.go`
+- [ ] Persist tenant IDs on events, stream rows, and sagas (P6).
+- [ ] Contract tests cover tenant round-trips and an event with no tenant reading back with none.
+
+#### Step 4.13: Spec case list
+Files: `tarotest/cases.go`, `tarotest/run.go`
+- [ ] Read `spec/cases/cases.json` with `encoding/json`.
+- [ ] `RunAll` fails if a listed case has no test or a test refers to a case absent from the list.
+
 ### Phase 5: Event sourcing (§3.3–3.4, §6, §7)
 
 #### Step 5.1: Event registry and upcasters
@@ -386,6 +420,7 @@ Files: `command_handler.go`, `command_registry.go`, `command_result.go`, `comman
 - [ ] `CommandContext`: the pipeline's consistency and event bus. `RepositoryFor[A](commandContext)` for registered aggregates (`AGGREGATE_NOT_REGISTERED` otherwise), through a `RepositoryRegistry` of factories from the pipeline's bus to a `Repository[A]`
 - [ ] `CommandRegistry`: `RegisterCommand[C](registry, factory, options...)` by name, with an optional consistency override; a second handler for a command is `INVALID_CONFIGURATION`. `Resolve` returns a `CommandRegistration`; `Deserialize(SerializedCommand) (AnyCommand, error)` (§4.3). An unknown command is `COMMAND_HANDLER_NOT_REGISTERED`, and data that doesn't fit is `COMMAND_VALIDATION`
 - [ ] `CommandDispatchResult { CommandID, Status (Dispatched | Duplicate), Events }` and `BatchDispatchResult { Outcomes, Skipped }`
+- [ ] Give `CommandDispatchResult` a stored representation containing the command ID and each event's ID, type, stream, and version; store it with the idempotency mark and return it for duplicates (P5).
 - [ ] Tests: registration, duplicate, unknown command, deserialize, a pointer command type is rejected
 
 #### Step 6.2: ConcurrencyChecker
@@ -396,10 +431,13 @@ Files: `concurrency_checker.go`, `concurrency_checker_test.go`
 
 #### Step 6.3: Pipelines and dispatcher
 Files: `pipeline.go`, `dispatcher.go`
-- [ ] One `CommandPipeline` type for both modes (§11.1–11.2). Strong: retry → unit of work → execution context for the command → idempotency check → fresh handler → `Handle` → mark processed, all in one unit. Eventual: the same without the unit. Inside an active unit it joins and doesn't retry on its own
+- [ ] One `CommandPipeline` type for both modes (§11.1–11.2). Strong: retry → unit of work → execution context for the command → idempotency check → fresh handler → `Handle` → mark processed, all in one unit. Eventual: the same without the unit by default, but when the provider supports units of work each attempt uses one so append and mark commit together and the eventual bus publishes after commit (P3). Inside an active unit it joins and doesn't retry on its own.
 - [ ] A command already processed returns `Duplicate` without running the handler. Idempotency is checked again on every attempt
-- [ ] `Events` in the result come from a recording wrapper around the bus, made fresh for each attempt, so a failed attempt reports nothing
+- [ ] `Events` in the result come from a recording wrapper around the bus, made fresh for each attempt, so a failed attempt reports nothing. A duplicate restores the first dispatch result, including events (P5).
 - [ ] `CommandDispatcher`: routes by the registration's consistency, else the default (§11.3); `Dispatch(ctx, command)`, `DispatchAll(ctx, commands, continueOnError)`, `CanDispatch`
+- [ ] A command dispatched inside an active unit joins it without beginning, committing, or rolling back its own unit (P15). Every strong command's mark, nested or not, is written in the same unit as its events (P17).
+- [ ] No retry happens inside an active unit: conflicts in nested commands or versioned saga saves propagate to the outermost retry, which reruns the whole attempt (P16).
+- [ ] In an active unit, a saga handler saves its saga and idempotency mark before dispatching follow-up commands, and same-transaction reads observe that save (P18).
 - Behaviour tests come with Step 6.4
 
 #### Step 6.4: Pipeline tests
@@ -408,7 +446,10 @@ Files: `bank_fixture_test.go`, `pipeline_test.go`
 - [ ] A forced conflict is retried and then succeeds, in both modes; giving up after 3 retries; a domain error isn't retried
 - [ ] Strong mode: a failing projection rolls back the events, the projection's own write and the idempotency record, and the same command runs once the projection recovers
 - [ ] A duplicate command ID is a no-op in both modes
-- [ ] Eventual mode: the append survives a failing bus, and the result still reports the stored events
+- [ ] Eventual mode: the append survives a failing bus, and the result still reports the stored events. Simulate a commit failure after append and retry; the handler runs once (P3).
+- [ ] A duplicate returns the original result, including the first attempt's events (P5).
+- [ ] A two-step strong saga finishes in one dispatch; same-unit reads see the first versioned save (P18).
+- [ ] Replay the three `NestedStrong` counterexamples, each of which fails without its fix (P15–P17).
 - [ ] A consistency override routes a command to the other pipeline; an unknown command has no handler; `DispatchAll` with and without `continueOnError`
 - [ ] Mutations (no unit of work in strong mode; no idempotency check) each fail tests
 
@@ -427,6 +468,7 @@ Files: `saga_state_machine.go`, `compensation.go`, `saga_state_machine_test.go`,
 - [ ] `SagaState` (`Initial`, `Running`, `Compensating`, `Completed`, `Failed`), `HandlerKind`, and `Transition()` for every §13.2 row. `Compensating` + `startsWhen`, which the table leaves out, is `INVALID_SAGA_TRANSITION`
 - [ ] `CompensationStack`: a stack of names with `Push`, `Pop` and `TakeAll` (LIFO), serializable. The factories live in the route table and run at compensation time
 - [ ] Tests: every state × kind cell, LIFO order, JSON round trip
+- [ ] While `Compensating`, `continueWhen` registers that step's compensation and dispatches no forward command; `completedWhen` does not complete the saga (P13).
 
 #### Step 7.3: Process manager
 Files: `process_manager.go`, `process_manager_test.go`
@@ -435,6 +477,9 @@ Files: `process_manager.go`, `process_manager_test.go`
 - [ ] `SagaCtx[S]`: the state, `RegisterCompensation(name)`, `CompensationCommands()`, `PopCompensation()`
 - [ ] `SagaInstance[S]`: saga ID, state, status, current step, failure reason, compensations. `Handle(DomainEvent) ([]AnyCommand, error)` follows §13.1: the commands carry the saga ID as correlation and the event as cause, with IDs derived from `"<saga type>/<event id>"`, the command's index and the event's `OccurredAt`
 - [ ] `ToSaveInput()` and `Restore(SagaRecord)` store the state together with the compensation names (`{ "state": …, "compensations": […] }`, as the Rust port does)
+- [ ] Restore retains the record version and `ToSaveInput` passes it as `ExpectedVersion` (P1).
+- [ ] Save the compensation stack with the saga as oldest-first step names; pop and save one entry at a time, and mark the saga `FAILED` in the same save when the stack empties (P7).
+- [ ] Derive compensation command IDs from saga type, saga ID, stack-entry position, and step name, not from the handled event (P8).
 - [ ] Tests: derived IDs and context, the state machine through `Handle`, a save/restore round trip, priority
 
 #### Step 7.4: Saga event handler
@@ -442,6 +487,11 @@ Files: `saga_event_handler.go`
 - [ ] The §13.3 flow, steps 1–9. Commands go through a `SagaCommandDispatch` function, so the rebuilder can pass one that discards them
 - [ ] An event for a completed or failed saga is recorded and skipped, not an error. An event a running saga has no handler for is skipped without saving, so it doesn't push back the timeout
 - [ ] Per-saga mailbox carried in the `ctx` (design table). Events that wait in the mailbox are dropped if the saga's handling fails: the failure reaches the publisher, which retries or leaves them to catch-up
+- [ ] On a version-conflict save, reload and handle the event through `ConcurrencyChecker`; in strong mode propagate the conflict to the enclosing command for its whole-unit retry (P1).
+- [ ] Require each saga type to declare its steps and `stepOf`. An event for a step after the next expected one returns retryable `SAGA_EVENT_EARLY`, writes nothing, and is not marked. Build validation reports `SAGA_STEPS_UNDECLARED` if declared steps or handled-event mappings are missing (P9).
+- [ ] An early event older than `earlyEventWindow` (15 minutes by default, measured from `OccurredAt`) is dead-lettered with `SAGA_EVENT_EARLY` and acknowledged but left unmarked; catch-up can later replay it after the saga advances (P19).
+- [ ] Save the saga and processed-event mark as one write; a duplicate mark key means acknowledge as a repeat (P10).
+- [ ] For a `Failed` saga, a late `continueWhen` or `completedWhen` event dispatches only that step's compensation; the saga remains failed. Derive undo command IDs as `<sagaType>/<sagaId>/late/<stepName>/<index>` and match the spec test vector (P14).
 - Behaviour tests come with Step 7.5
 
 #### Step 7.5: Projection and saga tests
@@ -450,6 +500,7 @@ Files: `bank_fixture_test.go`, `transfer_fixture_test.go`, `projection_integrati
 - [ ] Projections: a redelivered event is skipped, an unknown event is marked, a failing handler is not marked, shards split deterministically
 - [ ] TransferSaga end to end in both modes: happy path; one- and two-step compensation in reverse order; a rejected first step; a redelivered event whose commands are skipped as duplicates; a crash between the withdrawal commit and the saga save moves the money only once; a strong-mode rollback of the whole saga
 - [ ] Every invalid transition of §13.2 through the handler
+- [ ] Replay `replay.p1-two-events-one-saga` and `replay.p2-step-runs-twice` in both consistency modes (P1, P2).
 - [ ] Mutation: without the mailbox, saga tests fail
 
 ### Phase 8: Catch-up and operations (§18–21, §28.3)
@@ -481,6 +532,8 @@ Files: `saga_timeout.go`, `saga_timeout_test.go`
 - [ ] `SagaTimeout` event (`SagaType`, `SagaID`, `LastStep`) with the saga ID as correlation ID, and its ID and timestamp derived from the saga's type, ID and `UpdatedAt`. It is never stored, so it isn't registered
 - [ ] `SagaTimeoutScheduler[S]`, one per saga type with its own timeout (§19.3): `Run(ctx) TimeoutRun { Examined, Handled, Failed, RetryLater }`. A `RUNNING` saga with a `CompensateWhen` route for `SagaTimeout` gets the event through its handler; one without is failed with the reason `"timeout"`; one already `COMPENSATING` is failed without calling the handler (design table)
 - [ ] A non-retryable error from the handler fails the saga. A retryable one leaves it for the next run, with the same event and command IDs
+- [ ] Timeout writes carry the version read by the query. A conflict skips this saga for the current run. If a timeout handler errors, log the error and leave saga state unchanged; with no handler, `Fail` is a versioned save (P1, P11).
+- [ ] Save the saga as `COMPENSATING` before dispatching or popping compensation entries. A conflict drops it from this run (P12).
 - [ ] Unit tests: the event's envelope, its ID depends on the saga and `UpdatedAt`. Behaviour tests are in Step 8.7
 
 #### Step 8.5: Rebuilders
@@ -489,6 +542,7 @@ Files: `projection_rebuilder.go`, `saga_rebuilder.go`, `cron_dispatcher.go`, `pr
 - [ ] `SagaRebuilder` (§20.2): `RebuildInstance`, `RebuildType` (finds sagas by scanning the raw log for their start events), `RebuildAll`, with a dispatch that discards commands
 - [ ] Small additions to `cron_dispatcher.go` (a batch size per call) and `projection.go` (a fixed instance for a shard)
 - [ ] Limits, in doc comments: `SagaTimeout` events aren't stored, so a timed-out saga comes back in the state its last stored event left it in
+- [ ] Saga rebuild saves use the loaded record version (P1).
 
 #### Step 8.6: Correlation trace
 Files: `trace.go`, `trace_test.go`
@@ -519,6 +573,7 @@ Files: `di.go`, `di_test.go`
 #### Step 9.2: Validation
 Files: `validation.go`, `validation_test.go`
 - [ ] `FrameworkValidator` (§29.1) reports every error at once in one `INVALID_CONFIGURATION`: duplicate aggregates, commands, sagas or projections; a state aggregate without a repository; a saga without `StartsWhen`; a projection that routes no event; a non-positive timeout; a handler for an unregistered event; `SnapshotEvery` on an aggregate that isn't a `Snapshotter`
+- [ ] Return `SAGA_STEPS_UNDECLARED` when a saga has no declared steps or a handled event is missing from `stepOf` (P9).
 - [ ] Warnings go to a callback: a saga that never completes, a `SagaTimeout` handler without a timeout
 - [ ] `DispatchGuard` (§29.2): `ValidateCommand`, `ValidateEvent`, and `ValidateProjectionDispatch` in `Skip`, `Warn` or `Strict` mode (`MISSING_EVENT_HANDLER`)
 - [ ] Tests: each rule alone, several problems reported together, the three guard modes
@@ -536,6 +591,7 @@ Files: `framework.go`, `framework_test.go`
 - [ ] `Build(ctx) (*Framework, error)`: initializes the provider and wires two buses, two repositories per aggregate, two pipelines, projections and sagas on the strong bus, the cron dispatcher, the timeout schedulers, and a container with the framework and provider bound
 - [ ] `Dispatch`, `DispatchAll`, `HandleEvents(ctx, []QueueMessage)` (§10.5, with an `Ack` / `Retry{Delay}` / `DeadLettered` outcome per message), `RunCatchUp`, `RunTimeouts`, `RunScheduled` (both), `ConsistencyFor[C](f)`, and accessors for `DI`, `EventStore`, both buses, `Commands` and `Cron` (§25.2)
 - [ ] `RunCleanup(ctx)`: deletes processed commands older than 7 days, and processed events and dead letters older than 30 (§14, §21). `Migrate(ctx)` runs `Provider.Initialize` again
+- [ ] Cleanup also removes stored command results with their processed-command marks (P5).
 - [ ] A provider without a unit of work, when any command needs strong consistency, is `INVALID_CONFIGURATION`
 - [ ] Projections and sagas also register with the cron dispatcher, so catch-up delivers what the queue didn't. Every call runs with the framework's clock in its `ctx`
 - [ ] Tests: strong and eventual flow, queue consumer retry and dead letter, catch-up without double counting, cleanup with a manual clock, validation, no unit of work, strict projections
@@ -546,6 +602,8 @@ Files: `http_api.go`, `http_api_test.go`
 - [ ] The §26.1 routes: `POST /commands/{name}` (JSON body through `CommandRegistry.Deserialize`; `x-request-id` becomes the correlation ID and `x-command-id` the command ID), `GET /health`, `POST /migrate` (off unless `AllowMigrate(true)`)
 - [ ] Errors are rendered with `ToHTTPResponse` (§22.3). An unknown route or command is 404, and a wrong method is 405
 - [ ] Tests on the local provider: a dispatch, a retried request is `duplicate`, a domain error with its context, an infrastructure error without it, migrate off by default
+- [ ] Repeating `x-command-id` returns 200 with `"status": "duplicate"` and the original response fields (P5).
+- [ ] `x-tenant-id` sets the tenant on the command execution context (P6).
 
 #### Step 9.6: Bank example, domain
 Files: `examples/go.mod`, `examples/bankaccount/account.go`, `examples/bankaccount/transfer.go`, `examples/bankaccount/account_test.go`
@@ -561,6 +619,7 @@ Files: `examples/bankaccount/saga.go`, `examples/bankaccount/projection.go`, `ex
 - [ ] `Register(builder, store)` registers everything; the caller picks the provider and mode
 - [ ] `go run ./cmd/bank` runs the spec scenario: open, deposit, transfer saga, projection query, correlation trace
 - [ ] Tests in both modes, including a failed transfer, a projection rebuild and the timeout refund
+- [ ] Verify a transfer's saga commands and stored events retain the tenant set by the request (P6).
 
 ### Phase 10: HTTP adapter (§26)
 
@@ -570,6 +629,87 @@ Files: `tarohttp/handler.go`, `tarohttp/handler_test.go`
 - [ ] Request bodies over 1 MiB are `413` and non-UTF-8 bodies `400`, in the core's error shape
 - [ ] Builds for `js/wasm`: the Cloudflare adapter serves this handler
 - [ ] Tests with `net/http/httptest`
+
+### Phase A: PostgreSQL provider, `postgres`
+
+Port the Rust `crates/tarodomain-sqlx` provider to a nested Go module using pgx. The root module remains dependency-free.
+
+#### Step A.1: Module and statement layer
+Files: `postgres/go.mod`, `postgres/doc.go`, `postgres/db.go`, `postgres/db_test.go`, `compose.yaml`
+- [ ] Create a nested module using the current pgx/v5 release and a `replace` directive to the root module.
+- [ ] Make `DB` the only component that executes SQL; carry the active transaction in `ctx`, following the local unit-of-work API.
+- [ ] Add PostgreSQL 16 to `compose.yaml` on a non-default host port. Integration tests skip with a clear message when `DATABASE_URL` is unset.
+
+#### Step A.2: Schema and migrations
+Files: `postgres/migrate.go`, `postgres/migrations/0001_init.sql`, `postgres/migrations/0002_saga_version_result_tenant.sql`, `postgres/schema_test.go`
+- [ ] Copy the spec's `schema/postgres/` SQL files, embed them, and track applied migrations in `tarodomain_schema_migrations` (Schema).
+- [ ] Make repeated and concurrent migration safe using a PostgreSQL advisory lock.
+- [ ] Compare the live schema with `spec/schema/columns.json` in a schema test.
+
+#### Step A.3: Unit of work and event store
+Files: `postgres/unit_of_work.go`, `postgres/event_store.go`, `postgres/event_store_test.go`
+- [ ] Insert unsequenced events with empty positions and guard appends with the stream version, matching Rust's `append_in_transaction`.
+- [ ] Read streams by position and expose only sequenced events; order correlation reads by `seq`.
+- [ ] Run after-commit callbacks only after a successful transaction commit.
+
+#### Step A.4: Global event sequencer
+Files: `postgres/sequencer.go`, `postgres/sequencer_test.go`
+- [ ] Port Rust's sequencer: in a separate transaction, claim positions from the event-position counter with compare-and-set, then assign positions to committed events in `seq` order (P4).
+- [ ] Test `replay.p4-late-commit`: an earlier transaction commits after a later one, and catch-up still delivers both in order (P4).
+- [ ] Mutation check: assigning positions during insert must fail the test.
+
+#### Step A.5: Remaining PostgreSQL stores
+Files: `postgres/saga_store.go`, `postgres/idempotency.go`, `postgres/snapshot_store.go`, `postgres/dead_letter.go`
+- [ ] Apply version-guarded saga saves (P1), persist processed-command results (P5), and preserve saga tenants (P6).
+- [ ] Use idempotent writes with `ON CONFLICT` (§14.3).
+
+#### Step A.6: Provider and contract run
+Files: `postgres/lease.go`, `postgres/provider.go`, `postgres/contract_test.go`, `.github/workflows/ci.yml`
+- [ ] Implement leases in `tarodomain_locks`, storing holder and `expires_at` in Unix milliseconds.
+- [ ] Add `postgres.NewProvider(pool, options)`: strong bus is in memory; eventual bus is pluggable (Phase B).
+- [ ] Pass `tarotest.RunAll` on PostgreSQL 16, and run it in CI with a PostgreSQL service.
+
+### Phase B: Worker and SQS
+
+#### Step B.1: Leased worker loop
+Files: `worker.go`, `worker_test.go`
+- [ ] The core worker runs the sequencer when supported, catch-up, and timeouts on an interval and when woken; it runs cleanup daily. Each job requires a lease through a `Leases` interface.
+- [ ] Log failed jobs and retry them next round; stop cleanly when the worker context ends.
+- [ ] With `ManualClock`, prove two workers never run the same job concurrently and a wake-up starts catch-up early.
+
+#### Step B.2: SQS module
+Files: `sqs/go.mod`, `sqs/doc.go`, `sqs/bus.go`, `sqs/listener.go`, `sqs/sqs_test.go`
+- [ ] Use AWS SDK for Go v2. The bus publishes to an SQS FIFO queue after commit, using correlation ID as `MessageGroupId` and the first event ID as the deduplication ID. Messages only wake the worker.
+- [ ] Long-poll in the listener and call `Worker.Wake()`.
+- [ ] Test with ElasticMQ (added to compose in Step C.1; until then tests skip). A lost notification must be recovered by scheduled catch-up.
+
+#### Step B.3: PostgreSQL read model for the example
+Files: `examples/go.mod`, `examples/pgbalances/store.go`, `examples/pgbalances/store_test.go`
+- [ ] Add `postgres` and `sqs` module replacements to `examples/go.mod`.
+- [ ] Implement `BalanceStore` writes through the provider DB using upserts and increments, never read-then-write (§14.3).
+
+#### Step B.4: Bank server
+Files: `examples/cmd/bank-server/main.go`, `examples/cmd/bank-server/routes.go`
+- [ ] Support `TARODOMAIN_ROLE=api|worker|migrate` and Rust-server-compatible settings: `DATABASE_URL` (or RDS secret JSON), `QUEUE_URL`, `CONSISTENCY`, and `PORT`.
+- [ ] Serve `GET /health`, `GET /balances/{accountId}`, and `GET /trace/{correlationId}` alongside the `tarohttp` handler.
+- [ ] Stop cleanly on `SIGTERM`.
+
+### Phase C: AWS deployment
+
+AWS means ECS Fargate, RDS PostgreSQL, and SQS; it does not mean the spec's DynamoDB and Lambda deployment.
+This phase is gated on the Rust port's AWS run completing.
+
+#### Step C.1: Image and local run
+Files: `examples/cmd/bank-server/Dockerfile`, `.dockerignore`, `compose.yaml`
+- [ ] Build a static `linux/arm64` binary into a small non-root image; add a contract-test target (AWS Step W6.1).
+- [ ] Run PostgreSQL, ElasticMQ, and the image as migrate, API, and worker services in `compose.yaml`.
+- [ ] Pass the spec conformance runner locally in strong and eventual modes.
+
+#### Step C.2: CI and deployment
+Files: `.github/workflows/ci.yml`, `.github/workflows/deploy-aws.yml`, `docs/AWS.md`
+- [ ] Run the conformance runner against compose in CI.
+- [ ] Deploy by calling the AWS repository's reusable workflow (AWS Step W5.1), on a tag or manually.
+- [ ] Completion gate G3: nightly Go conformance passes on AWS and contract suites pass on RDS.
 
 ### Phase 11: Cloudflare provider, `cloudflare` (§24.2–24.3, §26.1, §27.2)
 
@@ -590,20 +730,26 @@ Files: `cloudflare/backend.go`, `cloudflare/d1.go`, `cloudflare/d1_backend_js.go
 - [ ] A constraint violation in a batch comes back as a typed error the adapters can map
 - [ ] Source-scan test: no other file in the package calls a backend
 
-#### Step 11.3: Unit of work and schema
-Files: `cloudflare/unit_of_work.go`, `cloudflare/overlay.go`, `cloudflare/migrate.go`, `cloudflare/migrations/0001_init.sql`, `cloudflare/unit_of_work_test.go`
+#### Step 11.3a: Schema
+Files: `cloudflare/migrate.go`, `cloudflare/migrations/0001_init.sql`, `cloudflare/migrations/0002_saga_version_result_tenant.sql`, `cloudflare/schema_test.go`
+- [ ] Copy the spec's `schema/d1/` SQL files, replacing the Rust migration source; compare with `spec/schema/columns.json` (Schema).
+- [ ] Keep `tarodomain_schema_migrations`; make repeated and concurrent migration safe.
+- [ ] Verify the migrated schema against the spec's column manifest.
+- [ ] Expose `Tables` and `ClearAll` for the contract harness.
+
+#### Step 11.3b: Unit of work
+Files: `cloudflare/unit_of_work.go`, `cloudflare/overlay.go`, `cloudflare/unit_of_work_test.go`
 - [ ] `UnitOfWork`: `Begin`, `Commit` (every staged statement in one `Batch`), `Rollback` (drops them), a nested unit joins, after-commit callbacks that run only after a successful commit
 - [ ] The overlay: staged events per stream, staged saga records, and staged processed-event and processed-command markers, readable by the adapters until the unit ends (design table)
 - [ ] A constraint violation at commit is `OPTIMISTIC_CONCURRENCY` (with the stream and both versions) when another writer appended to a stream the unit appended to
-- [ ] Schema: copy `crates/tarodomain-cloudflare/migrations/0001_init.sql` from the Rust repo (nine `tarodomain_` tables, following §27.2) and compare the two files before ticking this step. The Rust repo isn't mounted in the dev container, so the copy and the comparison are done on the host with plain file tools. `schema_migrations` is created by the migrator itself
-- [ ] `migrate.go` embeds the SQL, applies each missing migration in one batch with its record, and is a no-op the second time. When two isolates migrate at once, the loser checks again instead of failing. Also `Tables` and `ClearAll` for the contract harness
-- [ ] Tests on SQLite: commit, rollback, reads through the overlay, a conflict at commit, callbacks, migrating twice and concurrently
+- [ ] Tests on SQLite: commit, rollback, reads through the overlay, a conflict at commit, and after-commit callbacks
 
 #### Step 11.4: D1 event store adapter
 Files: `cloudflare/event_store.go`, `cloudflare/rows.go`, `cloudflare/event_store_test.go`
 - [ ] Append in one batch, or staged in the active unit: a guard statement, the events with their stream versions, and the stream row. A conflict is `OPTIMISTIC_CONCURRENCY` with the stream, the expected version and the actual one (read again)
 - [ ] Stream, category and `$all` reads ordered by position. An `afterEventID` cursor resolves to its position, or to an ID comparison if its event was deleted
 - [ ] Inside a unit, stream reads, cross-stream reads, correlation reads and stream versions include the overlay's staged events
+- [ ] Persist tenant IDs on events and stream rows (P6).
 - [ ] Subscriptions: idempotent subscribe, ack only moves forward (one `UPDATE`, in append order), `RecordFailedAttempt`
 - [ ] `rows.go`: typed column readers shared by every adapter
 - [ ] Tests on SQLite
@@ -612,12 +758,14 @@ Files: `cloudflare/event_store.go`, `cloudflare/rows.go`, `cloudflare/event_stor
 Files: `cloudflare/snapshot_store.go`, `cloudflare/saga_store.go`, `cloudflare/idempotency.go`, `cloudflare/dead_letter.go`
 - [ ] Idempotent writes with `ON CONFLICT DO NOTHING` / `DO UPDATE` (§14.3)
 - [ ] Inside a unit, saga loads and idempotency checks read the overlay first
+- [ ] Version-guard saga saves, staged in the unit and checked at commit (P1); persist stored results with marks (P5) and saga tenants (P6).
 - [ ] Deletes return their counts, and `DeadLetterStore.Write` its ID. A dead letter written inside a unit is staged and returns `0`, because its ID isn't known before the commit
 - [ ] The same semantics as the in-memory adapters, checked by the contract suites in Step 11.6
 
 #### Step 11.6: Queue event bus and provider
 Files: `cloudflare/queue_bus.go`, `cloudflare/queue_js.go`, `cloudflare/provider.go`, `cloudflare/provider_js.go`, `cloudflare/contract_test.go`
 - [ ] `QueueEventBus`: `PublishAll` sends the serialized events as JSON text in batches of 100 through an `EventQueue` interface (`workers-go`'s producer in `queue_js.go`, a recording queue in tests). Inside a unit of work it sends from an after-commit callback, so a rolled-back batch never reaches the queue. An event over the queue's message size limit is logged and left to the cron catch-up. A failed send is logged, not returned (§11.2)
+- [ ] Eventual mode also uses a unit of work, committing append and processed-command mark together before enqueueing (P3).
 - [ ] `cloudflare.NewProvider(Bindings{D1, Queue})` (`provider_js.go`; the binding names, the queue optional) and `NewProviderWithBackend(backend, queue)` for native tests. `ProviderType()` is `"cloudflare"`; the eventual bus is the queue bus and the strong bus an `InMemoryEventBus`; eventual without a queue binding is `INVALID_CONFIGURATION`
 - [ ] `Initialize` applies missing migrations once per provider (a Worker keeps its provider for the isolate)
 - [ ] `provider.DB()` gives applications the same `DB`, so read-model writes join the unit's batch in strong mode
@@ -671,6 +819,7 @@ Files: `README.md`, `docs/GETTING_STARTED.md`, `docs/CLOUDFLARE.md`, `example_te
 - [ ] Using the module from another repository: `go get` at a tag, and `GOPRIVATE` while the repo is private
 - [ ] `example_test.go`: a package example that `go test` compiles and runs, so the guide's core snippet can't rot
 - [ ] README: package table, verification status, what is not verified
+- [ ] Tag `v0.1.0` only after Gate G5: walk every adopting team through the release.
 - [ ] `go doc` output reads well for the root package: the package comment maps the files to the spec's layers
 
 ## Risks
@@ -731,7 +880,7 @@ Two UUIDv7s from the same millisecond can sort either way, and other servers' cl
 
 Decided on 2026-11-17:
 
-1. **Adapters.** TaroDomain has platform adapters, each in its own module, and the one to implement now is Cloudflare (Phase 11). A SQL provider and AWS stay out of scope.
+1. **Adapters.** Platform providers live in separate modules. Implement PostgreSQL first (Phase A), then the core worker and SQS transport (Phase B), then the AWS deployment on ECS Fargate, RDS PostgreSQL, and SQS (Phase C); Cloudflare follows in Phase 11. The AWS deployment does not use DynamoDB or Lambda.
 2. **Package layout.** One flat `tarodomain` package for the core. If the layering needs the compiler's help later, the layers can move under `internal/` without changing the public API (Risks: one large package).
 3. **Schema.** The D1 schema is the Rust port's, table for table, so one database can be served by either port.
 4. **Compiler.** Standard Go for the Worker, with TinyGo as the measured fallback (Step 11.10).
