@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.16 are complete). Next, complete Steps 4.17 and 4.18, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.17 are complete). Next, complete Step 4.18, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -405,9 +405,9 @@ Files: `tarotest/event_store_contract.go`, `tarotest/saga_store_contract.go`, `t
 - [x] Take each named case out of the pending list. Stream versions aren't on `SerializedEvent`, so `positions-follow-versions` checks that reads by position give a stream's events in their `LoadStream` order, with IDs sorting against it
 
 #### Step 4.17: Versioned saga fail
-Files: `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`, `tarotest/cases.go`
-- [ ] `SagaStoreAdapter.Fail` takes an expected version (§9.1: `fail(sagaType, sagaId, reason, expectedVersion?)`); zero means unversioned. A versioned fail on a saga at another version is `OPTIMISTIC_CONCURRENCY` and leaves it unchanged (P11; the timeout scheduler of Step 8.4 uses it)
-- [ ] Contract test `saga-store.versioned-fail-conflicts`, out of the pending list
+Files (also edited: `local/stores_test.go`, which calls `Fail`): `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`, `tarotest/cases.go`
+- [x] `SagaStoreAdapter.Fail` takes an expected version (§9.1: `fail(sagaType, sagaId, reason, expectedVersion?)`); zero means unversioned. A versioned fail on a saga at another version is `OPTIMISTIC_CONCURRENCY` and leaves it unchanged (P11; the timeout scheduler of Step 8.4 uses it). Like a versioned save, a missing saga is at version 0, so it conflicts too; at the expected version a saga already terminal is left as it is
+- [x] Contract test `saga-store.versioned-fail-conflicts`, out of the pending list
 
 #### Step 4.18: Lease store
 Files (also edited: `tarotest/run.go`, which adds the suite to `Suites()`): `lease_store.go`, `local/lease_store.go`, `tarotest/lease_contract.go`, `tarotest/cases.go`

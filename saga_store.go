@@ -181,9 +181,14 @@ func (r SagaRecord) IsTimedOut(before time.Time) bool {
 //     of two saves that read the same version exactly one succeeds. A stale
 //     one fails with SagaVersionConflict and writes nothing.
 //   - Compensations come back as saved, in the same order.
-//   - Complete and Fail follow SagaRecord.Complete and Fail: they take no
-//     expected version, move Version on by one when they change the saga,
-//     and do nothing for a missing saga.
+//   - Complete and Fail follow SagaRecord.Complete and Fail: they move
+//     Version on by one when they change the saga, and do nothing for a
+//     missing saga.
+//   - Fail with a non-zero expected version is versioned, like Save: the
+//     check and the write are atomic, and a saga at another version (a
+//     missing one is at 0) fails with SagaVersionConflict and is left as it
+//     is (§9.1, P11). At the expected version, it then follows
+//     SagaRecord.Fail.
 //   - LoadByStatus is ordered by UpdatedAt ascending, then type and ID.
 //   - LoadTimedOut returns only active sagas, ordered the same way.
 type SagaStoreAdapter interface {
@@ -197,8 +202,9 @@ type SagaStoreAdapter interface {
 	LoadByCorrelationID(ctx context.Context, sagaType string, correlationID UUID) (SagaRecord, bool, error)
 	// Complete marks the saga COMPLETED. Idempotent.
 	Complete(ctx context.Context, sagaType string, sagaID UUID) error
-	// Fail marks the saga FAILED with reason. Idempotent.
-	Fail(ctx context.Context, sagaType string, sagaID UUID, reason string) error
+	// Fail marks the saga FAILED with reason. Idempotent. An expectedVersion
+	// of zero means unversioned; any other value must be the stored version.
+	Fail(ctx context.Context, sagaType string, sagaID UUID, reason string, expectedVersion int64) error
 	// LoadByStatus lists sagas with the status.
 	LoadByStatus(ctx context.Context, status SagaStatus, q SagaQuery) ([]SagaRecord, error)
 	// LoadTimedOut lists active sagas last updated before the given time.

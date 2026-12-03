@@ -67,11 +67,17 @@ func (s *SagaStore) LoadByCorrelationID(ctx context.Context, typ string, correla
 	return s.Load(ctx, typ, correlationID)
 }
 
-func (s *SagaStore) end(ctx context.Context, typ string, id tarodomain.UUID, f func(tarodomain.SagaRecord, time.Time) (tarodomain.SagaRecord, bool)) error {
+// A non-zero expectedVersion must be the stored version (0 for a missing
+// saga), or the result is a conflict and nothing changes.
+func (s *SagaStore) end(ctx context.Context, typ string, id tarodomain.UUID, expectedVersion int64, f func(tarodomain.SagaRecord, time.Time) (tarodomain.SagaRecord, bool)) error {
 	return s.db.write(ctx, func(tb tables) error {
 		m := tableOf[tarodomain.SagaRecord](tb, sagasTable).m
 		key := sagaKey(typ, id)
-		if r, ok := m[key]; ok {
+		r, ok := m[key]
+		if expectedVersion != 0 && r.Version != expectedVersion {
+			return tarodomain.SagaVersionConflict(typ, id, expectedVersion, r.Version)
+		}
+		if ok {
 			if next, changed := f(r, s.db.Now()); changed {
 				m[key] = next
 			}
@@ -82,12 +88,12 @@ func (s *SagaStore) end(ctx context.Context, typ string, id tarodomain.UUID, f f
 
 // Complete implements [tarodomain.SagaStoreAdapter].
 func (s *SagaStore) Complete(ctx context.Context, typ string, id tarodomain.UUID) error {
-	return s.end(ctx, typ, id, tarodomain.SagaRecord.Complete)
+	return s.end(ctx, typ, id, 0, tarodomain.SagaRecord.Complete)
 }
 
 // Fail implements [tarodomain.SagaStoreAdapter].
-func (s *SagaStore) Fail(ctx context.Context, typ string, id tarodomain.UUID, reason string) error {
-	return s.end(ctx, typ, id, func(r tarodomain.SagaRecord, now time.Time) (tarodomain.SagaRecord, bool) {
+func (s *SagaStore) Fail(ctx context.Context, typ string, id tarodomain.UUID, reason string, expectedVersion int64) error {
+	return s.end(ctx, typ, id, expectedVersion, func(r tarodomain.SagaRecord, now time.Time) (tarodomain.SagaRecord, bool) {
 		return r.Fail(reason, now)
 	})
 }

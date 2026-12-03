@@ -188,7 +188,7 @@ func SagaStoreContract(t T, newProvider Factory) {
 		if done.Status != tarodomain.SagaCompleted || done.Version != 2 {
 			t.Errorf("Complete: status %s, version %d", done.Status, done.Version)
 		}
-		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "declined"))
+		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "declined", 0))
 		failed := load(t, ctx, s, "Transfer", 2)
 		if failed.Status != tarodomain.SagaFailed || failed.Version != 2 {
 			t.Errorf("Fail: status %s, version %d", failed.Status, failed.Version)
@@ -204,13 +204,67 @@ func SagaStoreContract(t T, newProvider Factory) {
 
 		// On a saga already in that status they change nothing.
 		noErr(t, s.Complete(ctx, "Transfer", otherID(1)))
-		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "again"))
+		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "again", 0))
 		if again := load(t, ctx, s, "Transfer", 1); again.Version != 2 || !again.UpdatedAt.Equal(done.UpdatedAt) {
 			t.Errorf("a second Complete changed the saga: %+v", again)
 		}
 		if again := load(t, ctx, s, "Transfer", 2); again.Version != 2 || again.FailureReason != "declined" ||
 			!again.UpdatedAt.Equal(failed.UpdatedAt) {
 			t.Errorf("a second Fail changed the saga: %+v", again)
+		}
+	})
+
+	each("saga-store.versioned-fail-conflicts", func(t T, ctx context.Context, s tarodomain.SagaStoreAdapter) {
+		noErr(t, s.Save(ctx, input("Transfer", 1, tarodomain.SagaRunning)))
+		read := load(t, ctx, s, "Transfer", 1)
+		// The saga moves on after the read, as a timeout query can see.
+		noErr(t, s.Save(ctx, read.SaveInput()))
+		moved := load(t, ctx, s, "Transfer", 1)
+
+		for _, expected := range []int64{read.Version, moved.Version + 1} {
+			err := s.Fail(ctx, "Transfer", otherID(1), "timeout", expected)
+			if !hasCode(err, tarodomain.CodeOptimisticConcurrency) {
+				t.Fatalf("Fail expecting version %d of %d: err = %v", expected, moved.Version, err)
+			}
+			e, _ := tarodomain.AsError(err)
+			if e.Context["sagaType"] != "Transfer" || e.Context["sagaId"] != otherID(1).String() ||
+				e.Context["expectedVersion"] != expected || e.Context["actualVersion"] != moved.Version {
+				t.Errorf("context = %v", e.Context)
+			}
+			if after := load(t, ctx, s, "Transfer", 1); after.Status != tarodomain.SagaRunning ||
+				after.Version != moved.Version || after.FailureReason != "" || !after.UpdatedAt.Equal(moved.UpdatedAt) {
+				t.Errorf("the conflict changed the saga: %+v", after)
+			}
+		}
+
+		// A saga that completed after the read stays COMPLETED (P11).
+		noErr(t, s.Complete(ctx, "Transfer", otherID(1)))
+		if err := s.Fail(ctx, "Transfer", otherID(1), "timeout", moved.Version); !hasCode(err, tarodomain.CodeOptimisticConcurrency) {
+			t.Errorf("Fail after Complete: err = %v", err)
+		}
+		if after := load(t, ctx, s, "Transfer", 1); after.Status != tarodomain.SagaCompleted {
+			t.Errorf("a completed saga became %s", after.Status)
+		}
+
+		// A missing saga is at version 0.
+		if err := s.Fail(ctx, "Transfer", otherID(99), "timeout", 1); !hasCode(err, tarodomain.CodeOptimisticConcurrency) {
+			t.Errorf("a versioned Fail of a missing saga: err = %v", err)
+		}
+		if _, ok, _ := s.Load(ctx, "Transfer", otherID(99)); ok {
+			t.Errorf("a versioned Fail created a saga")
+		}
+
+		// At the stored version it fails the saga and moves the version on.
+		noErr(t, s.Save(ctx, input("Transfer", 2, tarodomain.SagaCompensating)))
+		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "timeout", 1))
+		failed := load(t, ctx, s, "Transfer", 2)
+		if failed.Status != tarodomain.SagaFailed || failed.FailureReason != "timeout" || failed.Version != 2 {
+			t.Errorf("versioned Fail = %+v", failed)
+		}
+		// Again at that version: already FAILED, so nothing changes.
+		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "again", 2))
+		if again := load(t, ctx, s, "Transfer", 2); again.Version != 2 || again.FailureReason != "timeout" {
+			t.Errorf("a second versioned Fail changed the saga: %+v", again)
 		}
 	})
 
@@ -315,13 +369,13 @@ func SagaStoreContract(t T, newProvider Factory) {
 			t.Errorf("completed = %+v", done)
 		}
 		noErr(t, s.Complete(ctx, "Transfer", otherID(1)))
-		noErr(t, s.Fail(ctx, "Transfer", otherID(1), "too late"))
+		noErr(t, s.Fail(ctx, "Transfer", otherID(1), "too late", 0))
 		again := load(t, ctx, s, "Transfer", 1)
 		if again.Status != tarodomain.SagaCompleted || again.FailureReason != "" ||
 			!again.CompletedAt.Equal(done.CompletedAt) || !again.UpdatedAt.Equal(done.UpdatedAt) {
 			t.Errorf("a finished saga changed: %+v", again)
 		}
-		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "card declined"))
+		noErr(t, s.Fail(ctx, "Transfer", otherID(2), "card declined", 0))
 		failed := load(t, ctx, s, "Transfer", 2)
 		if failed.Status != tarodomain.SagaFailed || failed.FailureReason != "card declined" || failed.CompletedAt.IsZero() {
 			t.Errorf("failed = %+v", failed)
@@ -332,7 +386,7 @@ func SagaStoreContract(t T, newProvider Factory) {
 		}
 		// A missing saga is a no-op.
 		noErr(t, s.Complete(ctx, "Transfer", otherID(99)))
-		noErr(t, s.Fail(ctx, "Transfer", otherID(99), "x"))
+		noErr(t, s.Fail(ctx, "Transfer", otherID(99), "x", 0))
 		if _, ok, _ := s.Load(ctx, "Transfer", otherID(99)); ok {
 			t.Errorf("ending a missing saga created it")
 		}

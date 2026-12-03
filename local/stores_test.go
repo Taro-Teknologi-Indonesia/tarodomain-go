@@ -101,14 +101,14 @@ func TestSagas(t *testing.T) {
 	done, _, _ := s.Load(ctx, "T", uid(1))
 	clock.Advance(time.Minute)
 	_ = s.Complete(ctx, "T", uid(1))
-	_ = s.Fail(ctx, "T", uid(1), "late")
+	_ = s.Fail(ctx, "T", uid(1), "late", 0)
 	ended, _, _ := s.Load(ctx, "T", uid(1))
 	if ended.Status != tarodomain.SagaCompleted || !ended.CompletedAt.Equal(done.CompletedAt) || ended.FailureReason != "" ||
 		ended.Version != done.Version {
 		t.Fatalf("ended twice: %+v", ended)
 	}
 	_ = s.Complete(ctx, "T", uid(404)) // missing: no-op
-	_ = s.Fail(ctx, "T", uid(404), "x")
+	_ = s.Fail(ctx, "T", uid(404), "x", 0)
 	if _, ok, _ := s.Load(ctx, "T", uid(404)); ok {
 		t.Fatal("end created a saga")
 	}
