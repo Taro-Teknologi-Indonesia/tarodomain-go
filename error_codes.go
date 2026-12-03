@@ -50,13 +50,17 @@ func (c ErrorCategory) HTTPStatus() int {
 // String returns the category's lower-case name.
 func (c ErrorCategory) String() string { return string(c) }
 
-// ErrorCode identifies one kind of error. The framework's 51 codes are the
+// ErrorCode identifies one kind of error. The framework's 53 codes are the
 // constants below; applications add their own with NewDomainError and its
 // siblings.
 type ErrorCode string
 
 // Domain codes (§22.2).
 const (
+	// CodeCommandAlreadyProcessed signals a repeated command ID inside the
+	// pipeline, which turns it into a duplicate result. It is a domain code
+	// since spec v2.0, so it is not retryable: a retry finds the same mark.
+	CodeCommandAlreadyProcessed       ErrorCode = "COMMAND_ALREADY_PROCESSED"
 	CodeInvalidEventID                ErrorCode = "INVALID_EVENT_ID"
 	CodeInvalidCorrelationID          ErrorCode = "INVALID_CORRELATION_ID"
 	CodeInvalidCausationID            ErrorCode = "INVALID_CAUSATION_ID"
@@ -80,9 +84,12 @@ const (
 
 // Concurrency codes (§22.2).
 const (
-	CodeOptimisticConcurrency   ErrorCode = "OPTIMISTIC_CONCURRENCY"
-	CodeCommandAlreadyProcessed ErrorCode = "COMMAND_ALREADY_PROCESSED"
-	CodeConcurrentModification  ErrorCode = "CONCURRENT_MODIFICATION"
+	CodeOptimisticConcurrency  ErrorCode = "OPTIMISTIC_CONCURRENCY"
+	CodeConcurrentModification ErrorCode = "CONCURRENT_MODIFICATION"
+	// CodeSagaEventEarly is a saga event whose step is more than one past the
+	// saga's current step (§13.3, P9). It is retried until the saga type's
+	// early-event window passes, then dead-lettered (P19).
+	CodeSagaEventEarly ErrorCode = "SAGA_EVENT_EARLY"
 )
 
 // Infrastructure codes (§22.2).
@@ -109,6 +116,9 @@ const (
 
 // Configuration codes (§22.2).
 const (
+	// CodeSagaStepsUndeclared fails the build of a saga type without steps, or
+	// with a handled event that has no step (§13.1, P9).
+	CodeSagaStepsUndeclared         ErrorCode = "SAGA_STEPS_UNDECLARED"
 	CodeMissingEventHandler         ErrorCode = "MISSING_EVENT_HANDLER"
 	CodeUnknownEventType            ErrorCode = "UNKNOWN_EVENT_TYPE"
 	CodeDuplicateEventRegistration  ErrorCode = "DUPLICATE_EVENT_REGISTRATION"
@@ -131,7 +141,7 @@ var allErrorCodes = func() []ErrorCode {
 		codes []ErrorCode
 	}{
 		{CategoryDomain, []ErrorCode{
-			CodeInvalidEventID, CodeInvalidCorrelationID, CodeInvalidCausationID,
+			CodeCommandAlreadyProcessed, CodeInvalidEventID, CodeInvalidCorrelationID, CodeInvalidCausationID,
 			CodeAggregateAlreadyExists, CodeAggregateNotFound, CodeInvalidAggregateState,
 			CodeCommandValidation, CodeInvalidCommandID, CodeInvalidCommandCorrelationID,
 			CodeInvalidCommandCausationID, CodeSagaAlreadyCompleted, CodeSagaAlreadyStarted,
@@ -140,7 +150,7 @@ var allErrorCodes = func() []ErrorCode {
 			CodeValueObjectConstructionFailed,
 		}},
 		{CategoryConcurrency, []ErrorCode{
-			CodeOptimisticConcurrency, CodeCommandAlreadyProcessed, CodeConcurrentModification,
+			CodeOptimisticConcurrency, CodeConcurrentModification, CodeSagaEventEarly,
 		}},
 		{CategoryInfrastructure, []ErrorCode{
 			CodeEventStoreError, CodeEventAppendFailed, CodeEventLoadFailed, CodeStreamNotFound,
@@ -151,7 +161,7 @@ var allErrorCodes = func() []ErrorCode {
 			CodeOperationTimeout, CodeDeadLetter,
 		}},
 		{CategoryConfiguration, []ErrorCode{
-			CodeMissingEventHandler, CodeUnknownEventType, CodeDuplicateEventRegistration,
+			CodeSagaStepsUndeclared, CodeMissingEventHandler, CodeUnknownEventType, CodeDuplicateEventRegistration,
 			CodeEventVersionMismatch, CodeCommandHandlerNotRegistered, CodeInvalidConfiguration,
 			CodeMissingDependency, CodeAggregateNotRegistered, CodeProjectionNotRegistered,
 			CodeSagaNotRegistered, CodeCircularDependency,
@@ -167,7 +177,7 @@ var allErrorCodes = func() []ErrorCode {
 	return all
 }()
 
-// ErrorCodes returns the 51 framework codes in the order of §22.2.
+// ErrorCodes returns the 53 framework codes in the order of §22.2.
 func ErrorCodes() []ErrorCode {
 	return append([]ErrorCode(nil), allErrorCodes...)
 }

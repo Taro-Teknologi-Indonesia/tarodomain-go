@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13 are complete). Next, complete Steps 4.14–4.17, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13 and 4.14 are complete). Next, complete Steps 4.15–4.17, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -187,7 +187,7 @@ Files: `Makefile`, `.editorconfig`, `.github/workflows/ci.yml`, `README.md`
 #### Step 1.1: Error categories and codes
 Files: `error_codes.go`, `errors.go`, `errors_test.go`
 - [x] `ErrorCategory` (`Domain`, `Concurrency`, `Infrastructure`, `Configuration`) with `Retryable()` and `HTTPStatus()` (400 / 409 / 500 / 500)
-- [x] `ErrorCode`: all 51 codes of v1.0's §22.2 as constants (v2.0's two new codes are Step 4.14), with `String()`, `ParseErrorCode` and `Category()`
+- [x] `ErrorCode`: all 51 codes of v1.0's §22.2 as constants (v2.0's two new codes and `COMMAND_ALREADY_PROCESSED`'s move are Step 4.14), with `String()`, `ParseErrorCode` and `Category()`
 - [x] `*Error { Code, Category, Message, Context map[string]any }` with `Error()`, `Unwrap()`, `Retryable()`, `HTTPStatus()`, `WithContext(key, value)` and `WithCause(err)`. `With…` return a copy, so a shared error value is never changed
 - [x] One constructor per code that carries context, e.g. `OptimisticConcurrency(streamID, expected, actual)`; `NewError(code, message)` for the rest
 - [x] User codes: `NewDomainError(code, message)` and one sibling per category
@@ -387,10 +387,10 @@ Files: `tarotest/cases.go`, `tarotest/run.go`, `tarotest/cases_test.go`
 
 #### Step 4.14: Spec v2 error codes
 Files: `error_codes.go`, `errors_test.go`, `tarotest/cases.go`
-- [ ] Add `SAGA_EVENT_EARLY` (concurrency, so retryable; P9, P19) and `SAGA_STEPS_UNDECLARED` (configuration; P9): §22.2 has 53 codes
-- [ ] Move `COMMAND_ALREADY_PROCESSED` from concurrency to domain, so it is no longer retryable (P5)
-- [ ] Tests: the code count per category, both new codes' categories, and `COMMAND_ALREADY_PROCESSED` not retryable
-- [ ] The tests are named `errors.categories` and `errors.unknown-error-retried`, which leave the pending list (`tarotest/cases.go`, this step's third file)
+- [x] Add `SAGA_EVENT_EARLY` (concurrency, so retryable; P9, P19) and `SAGA_STEPS_UNDECLARED` (configuration; P9): §22.2 has 53 codes, in its order (20 / 3 / 18 / 12). Their constructors with context come with their first use (Steps 7.4 and 9.2)
+- [x] Move `COMMAND_ALREADY_PROCESSED` from concurrency to domain, so it is no longer retryable (P5)
+- [x] Tests: the code count per category, both new codes' categories, and `COMMAND_ALREADY_PROCESSED` not retryable
+- [x] The tests are named `errors.categories` and `errors.unknown-error-retried`, which leave the pending list (`tarotest/cases.go`, this step's third file)
 
 #### Step 4.15: Load events by ID
 Files: `event_store_adapter.go`, `local/event_store.go`, `tarotest/event_store_contract.go`, `tarotest/cases.go`

@@ -8,6 +8,10 @@ import (
 )
 
 func TestErrorCodeCounts(t *testing.T) {
+	t.Run("errors.categories", testErrorCodeCounts)
+}
+
+func testErrorCodeCounts(t *testing.T) {
 	counts := map[ErrorCategory]int{}
 	for _, c := range ErrorCodes() {
 		cat, ok := c.Category()
@@ -17,19 +21,38 @@ func TestErrorCodeCounts(t *testing.T) {
 		counts[cat]++
 	}
 	want := map[ErrorCategory]int{
-		CategoryDomain: 19, CategoryConcurrency: 3, CategoryInfrastructure: 18, CategoryConfiguration: 11,
+		CategoryDomain: 20, CategoryConcurrency: 3, CategoryInfrastructure: 18, CategoryConfiguration: 12,
 	}
 	for cat, n := range want {
 		if counts[cat] != n {
 			t.Errorf("%s: got %d codes, want %d", cat, counts[cat], n)
 		}
 	}
-	if len(ErrorCodes()) != 51 {
-		t.Errorf("got %d codes, want 51", len(ErrorCodes()))
+	if len(ErrorCodes()) != 53 {
+		t.Errorf("got %d codes, want 53", len(ErrorCodes()))
+	}
+	for code, want := range map[ErrorCode]ErrorCategory{
+		CodeCommandAlreadyProcessed: CategoryDomain,
+		CodeSagaEventEarly:          CategoryConcurrency,
+		CodeSagaStepsUndeclared:     CategoryConfiguration,
+	} {
+		if cat, _ := code.Category(); cat != want {
+			t.Errorf("%s is %s, want %s", code, cat, want)
+		}
+	}
+	if e := NewError(CodeCommandAlreadyProcessed, "m"); e.Retryable() || ShouldRetry(e) || e.HTTPStatus() != 400 {
+		t.Errorf("COMMAND_ALREADY_PROCESSED: retryable=%v status=%d", e.Retryable(), e.HTTPStatus())
+	}
+	if e := NewError(CodeSagaEventEarly, "m"); !e.Retryable() || e.HTTPStatus() != 409 {
+		t.Errorf("SAGA_EVENT_EARLY: retryable=%v status=%d", e.Retryable(), e.HTTPStatus())
 	}
 }
 
 func TestCategoryMatrix(t *testing.T) {
+	t.Run("errors.categories", testCategoryMatrix)
+}
+
+func testCategoryMatrix(t *testing.T) {
 	for _, c := range ErrorCodes() {
 		e := NewError(c, "m")
 		cat, _ := c.Category()
@@ -116,6 +139,13 @@ func TestWithReturnsCopies(t *testing.T) {
 }
 
 func TestShouldRetry(t *testing.T) {
+	t.Run("errors.unknown-error-retried", func(t *testing.T) {
+		for _, err := range []error{errors.New("net down"), fmt.Errorf("wrapped: %w", errors.New("disk"))} {
+			if !ShouldRetry(err) {
+				t.Errorf("%v not retried", err)
+			}
+		}
+	})
 	cases := []struct {
 		name string
 		err  error
