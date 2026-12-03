@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3 and 6.1–6.4 are complete). Next, Step 7.1. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1 are complete). Next, Step 7.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -489,11 +489,11 @@ Files (also edited: `tarotest/cases.go`, which takes the step's twelve cases out
 
 #### Step 7.1: Projections
 Files: `projection.go`, `shard_projection.go`, `projection_test.go`
-- [ ] `Projection` interface: `Name()`, `Routes(*ProjectionRoutes)`, and optional `InstanceID(DomainEvent) string`, `OnRebuildStart(ctx)`, `OnRebuildComplete(ctx)`
-- [ ] `On(routes, handler)` for `func(ctx, Recorded[E]) error`. A second route for the same event is `INVALID_CONFIGURATION`, reported by `NewProjectionHandler`
-- [ ] `ProjectionHandler` implements `EventHandler` (§12.1): skip if processed; route by name; an unknown event is marked processed and reported to an `OnUnhandled` hook; a failed event is not marked
-- [ ] `ShardProjection`: FNV-1a 32-bit (`hash/fnv`) of the shard key modulo the shard count. The handler is named `<name>-shard-<i>` and records events under the projection name with the shard as instance (§12.3)
-- [ ] Tests (on a fake `ProcessedEventStore`): a redelivered event is skipped, an unknown event is marked and reported, a failed event isn't marked and runs again, a duplicate route, FNV-1a reference vectors, each event is handled by exactly its shard, zero shards is rejected
+- [x] `Projection` interface: `Name()`, `Routes(*ProjectionRoutes)`, and optional `InstanceID(DomainEvent) string`, `OnRebuildStart(ctx)`, `OnRebuildComplete(ctx)`
+- [x] `On(routes, handler)` for `func(ctx, Recorded[E]) error`. A second route for the same event is `INVALID_CONFIGURATION`, reported by `NewProjectionHandler`
+- [x] `ProjectionHandler` implements `EventHandler` (§12.1): skip if processed; route by name; an unknown event is marked processed and reported to an `OnUnhandled` hook; a failed event is not marked
+- [x] `ShardProjection`: FNV-1a 32-bit (`hash/fnv`) of the shard key modulo the shard count. The handler is named `<name>-shard-<i>` and records events under the projection name with the shard as instance (§12.3)
+- [x] Tests (on a fake `ProcessedEventStore`): a redelivered event is skipped, an unknown event is marked and reported, a failed event isn't marked and runs again, a duplicate route, FNV-1a reference vectors, each event is handled by exactly its shard, zero shards is rejected
 
 #### Step 7.2: Saga state machine and compensations
 Files: `saga_state_machine.go`, `compensation.go`, `saga_state_machine_test.go`, `compensation_test.go`
