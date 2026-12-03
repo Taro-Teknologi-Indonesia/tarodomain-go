@@ -122,24 +122,26 @@ func findCaseList(dir string) (CaseList, string, error) {
 
 var caseIDPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*\.[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// caseIDsIn returns the case IDs a subtest name names. A test names its cases
-// by giving t.Run their IDs as its name, separated by spaces when there are
-// several. A word counts as an ID when it has the ID's form and its area is one
-// of the list's areas, so a name such as "v1.0" is not taken for a case.
+// caseIDsIn returns the case IDs a test name names: the name must consist of
+// case IDs only, separated by spaces when there are several, or it names
+// none. A word is an ID when it has the ID's form and its area is one of the
+// list's areas, so neither "v1.0" nor a message that mentions an ID is taken
+// for a case.
 func caseIDsIn(name string, areas map[string]bool) []string {
-	var ids []string
-	for _, word := range strings.Fields(name) {
+	words := strings.Fields(name)
+	for _, word := range words {
 		area, _, _ := strings.Cut(word, ".")
-		if caseIDPattern.MatchString(word) && areas[area] {
-			ids = append(ids, word)
+		if !caseIDPattern.MatchString(word) || !areas[area] {
+			return nil
 		}
 	}
-	return ids
+	return words
 }
 
 // scanTestedCases parses every Go file under root and returns the case IDs
-// that a call of a method named Run (t.Run on a *testing.T or a [T]) names
-// with a string literal as its first argument, each with where it is named.
+// that a call names with a string literal as its first argument, each with
+// where it is named: t.Run on a *testing.T or a [T], or a suite's helper that
+// runs a named case.
 // It skips spec/, and directories whose names start with "." or "_" or are
 // "testdata" or "node_modules", as the go command does.
 func scanTestedCases(root string, areas map[string]bool) (map[string][]string, error) {
@@ -168,10 +170,6 @@ func scanTestedCases(root string, areas map[string]bool) (map[string][]string, e
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok || len(call.Args) == 0 {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "Run" {
 				return true
 			}
 			lit, ok := call.Args[0].(*ast.BasicLit)

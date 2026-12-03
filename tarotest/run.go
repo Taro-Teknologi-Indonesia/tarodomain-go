@@ -38,8 +38,9 @@ func Suites() []Suite {
 //
 // It then runs the subtest "Cases", which checks the repository's tests
 // against the spec's case list ([CaseListPath], found in the working directory
-// or above it). A test names the cases it covers by passing their IDs to t.Run
-// as its name. "Cases" fails when a test names a case the list doesn't have,
+// or above it). A test names the cases it covers by passing their IDs, and
+// nothing else, to t.Run as its name (or to a suite's helper that calls
+// t.Run). "Cases" fails when a test names a case the list doesn't have,
 // or when a listed case has no test and isn't pending for a step of the plan.
 // Where there is no list to find, as inside workerd, it logs and passes.
 func RunAll(t T, newProvider Factory) {

@@ -80,7 +80,8 @@ func TestCaseIDsIn(t *testing.T) {
 		"Saga.NoStart":          nil,
 		"saga.no_start":         nil,
 		"EventStore":            nil,
-		"saga.x and some words": {"saga.x"},
+		"saga.x and some words": nil,
+		"saga.x other.case":     nil,
 	} {
 		if got := caseIDsIn(name, areas); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: %q, want %q", name, got, want)
@@ -144,8 +145,9 @@ func TestA(t *testing.T) {
 	t.Run(name, func(t *testing.T) {})
 	t.Run(`+"`saga.raw`"+`, func(t *testing.T) {})
 	s.Run("saga.one")
-	Run("saga.bare")
-	t.Log("saga.not-a-run")
+	each("saga.helper", f)
+	t.Log("saga.one is mentioned in a message")
+	t.Log(x, "saga.second-argument")
 }
 `)
 	writeFile(t, filepath.Join(root, "sub", "b.go"), "package sub\n\nfunc f(t T) { t.Run(\"saga.nested\", nil) }\n")
@@ -164,6 +166,7 @@ func TestA(t *testing.T) {
 		"saga.two":          {"a_test.go:5"},
 		"event-store.three": {"a_test.go:5"},
 		"saga.raw":          {"a_test.go:8"},
+		"saga.helper":       {"a_test.go:10"},
 		"saga.nested":       {"sub/b.go:3"},
 		"saga.deeper-spec":  {"sub/spec/d.go:3"},
 	}
