@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.15 are complete). Next, complete Steps 4.16–4.18, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.16 are complete). Next, complete Steps 4.17 and 4.18, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -400,9 +400,9 @@ Files: `event_store_adapter.go`, `local/event_store.go`, `tarotest/event_store_c
 
 #### Step 4.16: Name the cases the existing tests cover
 Files: `tarotest/event_store_contract.go`, `tarotest/saga_store_contract.go`, `tarotest/snapshot_contract.go`, `tarotest/idempotency_contract.go`, `tarotest/cases.go`; then `tarotest/dead_letter_contract.go`, `tarotest/unit_of_work_contract.go`, `envelope_test.go`, `aggregate_test.go`, `tarotest/cases.go` (two commits of five files)
-- [ ] Rename (or wrap in a `t.Run`) the subtests that already test the cases pending for Step 4.16, so each carries its case ID. Read each case's summary first: where an existing test covers less than the summary asks, add what is missing
-- [ ] `event-store.positions-follow-versions` and `event-store.load-stream-after-event` may need new cases; `unit-of-work.reads-own-writes` needs the saga load inside a unit to return the unit's save and the next save to expect its version
-- [ ] Take each named case out of the pending list
+- [x] Rename (or wrap in a `t.Run`) the subtests that already test the cases pending for Step 4.16, so each carries its case ID. Read each case's summary first: where an existing test covers less than the summary asks, add what is missing
+- [x] `event-store.positions-follow-versions` and `event-store.load-stream-after-event` may need new cases; `unit-of-work.reads-own-writes` needs the saga load inside a unit to return the unit's save and the next save to expect its version
+- [x] Take each named case out of the pending list. Stream versions aren't on `SerializedEvent`, so `positions-follow-versions` checks that reads by position give a stream's events in their `LoadStream` order, with IDs sorting against it
 
 #### Step 4.17: Versioned saga fail
 Files: `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`, `tarotest/cases.go`

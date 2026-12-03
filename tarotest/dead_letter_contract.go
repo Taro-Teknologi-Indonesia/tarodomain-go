@@ -34,7 +34,7 @@ func DeadLetterContract(t T, newProvider Factory) {
 		return id
 	}
 
-	each("a written entry comes back with its fields", func(t T, ctx context.Context, s tarodomain.DeadLetterStore) {
+	each("dead-letters.write-and-read", func(t T, ctx context.Context, s tarodomain.DeadLetterStore) {
 		in := input("proj", 1)
 		id, err := s.Write(ctx, in)
 		noErr(t, err)
@@ -51,9 +51,30 @@ func DeadLetterContract(t T, newProvider Factory) {
 		if _, ok, _ := s.GetByID(ctx, id+1000); ok {
 			t.Errorf("found an entry that was never written")
 		}
+		byEvent, ok, err := s.Get(ctx, in.EventID, "proj")
+		noErr(t, err)
+		if !ok || byEvent.ID != id || byEvent.ErrorMessage != "it broke" {
+			t.Errorf("Get = %+v, %v", byEvent, ok)
+		}
+		list, err := s.List(ctx, "proj", 0)
+		noErr(t, err)
+		if len(list) != 1 || list[0].ID != id || list[0].EventID != in.EventID {
+			t.Errorf("List = %+v", list)
+		}
+
+		noErr(t, s.Delete(ctx, id))
+		if _, ok, _ := s.GetByID(ctx, id); ok {
+			t.Errorf("GetByID found a deleted entry")
+		}
+		if _, ok, _ := s.Get(ctx, in.EventID, "proj"); ok {
+			t.Errorf("Get found a deleted entry")
+		}
+		if list, _ = s.List(ctx, "proj", 0); len(list) != 0 {
+			t.Errorf("List after delete = %+v", list)
+		}
 	})
 
-	each("IDs increase and are never reused", func(t T, ctx context.Context, s tarodomain.DeadLetterStore) {
+	each("dead-letters.ids-never-reused", func(t T, ctx context.Context, s tarodomain.DeadLetterStore) {
 		a := write(t, ctx, s, "proj", 1)
 		b := write(t, ctx, s, "proj", 2)
 		c := write(t, ctx, s, "other", 3)

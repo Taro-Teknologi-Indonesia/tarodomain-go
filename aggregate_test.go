@@ -89,15 +89,24 @@ func TestRaiseFailureQueuesNothing(t *testing.T) {
 }
 
 func TestRaiseUsesContextualTracing(t *testing.T) {
-	ec := NewExecutionContext(UUID{})
-	ec.CausationID = NewUUIDv7()
-	ctx := WithExecutionContext(context.Background(), ec)
-	a := newAccount()
-	_ = Raise(ctx, a, opened{})
-	e := a.UncommittedChanges()[0].Envelope()
-	if e.CorrelationID != ec.CorrelationID || e.CausationID != ec.CausationID {
-		t.Errorf("%+v", e)
-	}
+	t.Run("envelope.context-enriches-events", func(t *testing.T) {
+		root := WithExecutionContext(context.Background(), NewExecutionContext(UUID{}))
+		cmd := NewCommandEnvelope(root)
+		ctx := WithExecutionContext(root, NewExecutionContext(cmd.CorrelationID).ForCommand(cmd))
+		a := newAccount()
+		if err := Raise(ctx, a, opened{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Raise(ctx, a, moneyDeposited{5}); err != nil {
+			t.Fatal(err)
+		}
+		for i, ch := range a.UncommittedChanges() {
+			e := ch.Envelope()
+			if e.CorrelationID != cmd.CorrelationID || e.CausationID != cmd.ID {
+				t.Errorf("event %d: %+v, want correlation %v and the command %v as cause", i, e, cmd.CorrelationID, cmd.ID)
+			}
+		}
+	})
 }
 
 func TestRaiseOwnContextWins(t *testing.T) {

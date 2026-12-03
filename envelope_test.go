@@ -2,6 +2,7 @@ package tarodomain
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -50,7 +51,14 @@ func TestEnvelopeInheritsFromContext(t *testing.T) {
 	}
 }
 
-func TestParseIDCodes(t *testing.T) {
+func TestInvalidIDs(t *testing.T) {
+	t.Run("envelope.invalid-ids-rejected", func(t *testing.T) {
+		testParseIDCodes(t)
+		testDecodeRejectsInvalidIDs(t)
+	})
+}
+
+func testParseIDCodes(t *testing.T) {
 	cases := []struct {
 		parse func(string) (UUID, error)
 		code  ErrorCode
@@ -69,6 +77,55 @@ func TestParseIDCodes(t *testing.T) {
 		}
 		if u, err := tc.parse(good.String()); err != nil || u != good {
 			t.Errorf("%s: valid ID failed: %v", tc.code, err)
+		}
+	}
+}
+
+// testDecodeRejectsInvalidIDs decodes serialized events and commands with
+// each ID replaced by one that isn't a UUID; a null causation ID is accepted.
+func testDecodeRejectsInvalidIDs(t *testing.T) {
+	id := NewUUIDv7().String()
+	q := func(s string) string { return `"` + s + `"` }
+	event := func(eventID, corr, cause, cmdCause string) string {
+		return `{"event_id":` + eventID + `,"event_type":"E","event_version":"1.0.0","correlation_id":` + corr +
+			`,"causation_id":` + cause + `,"command_causation_id":` + cmdCause +
+			`,"data":{},"metadata":{},"occurred_at":"2026-01-01T00:00:00.000Z"}`
+	}
+	command := func(cmdID, corr, cause string) string {
+		return `{"command_id":` + cmdID + `,"command_type":"C","correlation_id":` + corr +
+			`,"causation_id":` + cause + `,"data":{},"metadata":{},"timestamp":"2026-01-01T00:00:00.000Z"}`
+	}
+	for _, c := range []struct {
+		name string
+		json string
+		code ErrorCode // "" means it decodes
+	}{
+		{"event: every ID valid", event(q(id), q(id), q(id), q(id)), ""},
+		{"event: null causation IDs", event(q(id), q(id), "null", "null"), ""},
+		{"event: event ID", event(q("x"), q(id), "null", "null"), CodeInvalidEventID},
+		{"event: correlation ID", event(q(id), q("x"), "null", "null"), CodeInvalidCorrelationID},
+		{"event: empty correlation ID", event(q(id), q(""), "null", "null"), CodeInvalidCorrelationID},
+		{"event: causation ID", event(q(id), q(id), q("x"), "null"), CodeInvalidCausationID},
+		{"event: command causation ID", event(q(id), q(id), q(id), q("x")), CodeInvalidCommandCausationID},
+		{"command: every ID valid", command(q(id), q(id), q(id)), ""},
+		{"command: null causation ID", command(q(id), q(id), "null"), ""},
+		{"command: command ID", command(q("x"), q(id), "null"), CodeInvalidCommandID},
+		{"command: correlation ID", command(q(id), q("x"), "null"), CodeInvalidCommandCorrelationID},
+		{"command: causation ID", command(q(id), q(id), q("x")), CodeInvalidCommandCausationID},
+	} {
+		var err error
+		if c.name[0] == 'e' {
+			var e SerializedEvent
+			err = json.Unmarshal([]byte(c.json), &e)
+		} else {
+			var cmd SerializedCommand
+			err = json.Unmarshal([]byte(c.json), &cmd)
+		}
+		switch {
+		case c.code == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.code != "" && !isCode(err, c.code):
+			t.Errorf("%s: got %v, want %s", c.name, err, c.code)
 		}
 	}
 }
@@ -98,6 +155,47 @@ func TestExecutionContextPropagation(t *testing.T) {
 	if !root.ForEvent(ev).CommandCausationID.IsZero() {
 		t.Error("ForEvent should clear CommandCausationID")
 	}
+}
+
+func TestNestedExecutionContext(t *testing.T) {
+	t.Run("envelope.nested-scope-restores-context", func(t *testing.T) {
+		outer := NewExecutionContext(UUID{})
+		outer.Metadata = MustMetadata(map[string]any{"user": "u1"})
+		ctx := WithExecutionContext(context.Background(), outer)
+		unit := &fakeUnit{}
+		err := ExecuteInUnit(ctx, unit, func(u context.Context) error {
+			cmd := NewCommandEnvelope(u)
+			nested := WithExecutionContext(u, outer.ForCommand(cmd))
+
+			// The nested scope sees the enclosing values and the active unit.
+			got, ok := ExecutionContextFrom(nested)
+			if !ok || got.CorrelationID != outer.CorrelationID || !got.Metadata.Equal(outer.Metadata) || got.CausationID != cmd.ID {
+				t.Errorf("nested context = %+v", got)
+			}
+			if active, ok := ActiveUnit(nested); !ok || active != unit {
+				t.Errorf("the nested scope lost the unit of work")
+			}
+			if e := NewEventEnvelope(nested); e.CausationID != cmd.ID || e.CorrelationID != outer.CorrelationID {
+				t.Errorf("event in the nested scope = %+v", e)
+			}
+
+			// When it ends, the enclosing context is back.
+			back, _ := ExecutionContextFrom(u)
+			if back.CorrelationID != outer.CorrelationID || !back.CausationID.IsZero() || !back.Metadata.Equal(outer.Metadata) {
+				t.Errorf("enclosing context after the nested scope = %+v", back)
+			}
+			if e := NewEventEnvelope(u); !e.CausationID.IsZero() {
+				t.Errorf("event after the nested scope has causation %v", e.CausationID)
+			}
+			if _, ok := ActiveUnit(u); !ok {
+				t.Errorf("the enclosing scope lost the unit of work")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestExecutionContextDerivedDoesNotChangeParent(t *testing.T) {

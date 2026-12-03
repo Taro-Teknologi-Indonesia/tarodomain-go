@@ -155,16 +155,32 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("commit keeps the writes of every store", func(t T, ctx context.Context, s stores) {
+	each("unit-of-work.commit-atomic", func(t T, ctx context.Context, s stores) {
 		sid, agg := newStream("Account"), tarodomain.NewAggregateID()
 		err := tarodomain.ExecuteInUnit(ctx, s.provider.CreateUnitOfWork(), func(u context.Context) error {
 			return s.writeAll(u, sid, agg)
 		})
 		noErr(t, err)
 		equal(t, "after commit", s.countAll(ctx, t, sid, agg), one)
+
+		// With a failing write, none of the unit's writes commit. writeAll
+		// uses fixed IDs, so this half runs on fresh stores.
+		f := newStores(ctx, t, newProvider)
+		err = tarodomain.ExecuteInUnit(ctx, f.provider.CreateUnitOfWork(), func(u context.Context) error {
+			if err := f.writeAll(u, sid, agg); err != nil {
+				return err
+			}
+			// writeAll stored eventID(1) on sid, so a second stream can't take it.
+			_, err := f.events.AppendToStream(u, newStream("Account"), events(1), 0)
+			return err
+		})
+		if !hasCode(err, tarodomain.CodeEventAppendFailed) {
+			t.Fatalf("the failing write: err = %v", err)
+		}
+		equal(t, "after the failing write", f.countAll(ctx, t, sid, agg), zero)
 	})
 
-	each("rollback discards the writes of every store", func(t T, ctx context.Context, s stores) {
+	each("unit-of-work.rollback-discards", func(t T, ctx context.Context, s stores) {
 		sid, agg := newStream("Account"), tarodomain.NewAggregateID()
 		boom := errors.New("boom")
 		err := tarodomain.ExecuteInUnit(ctx, s.provider.CreateUnitOfWork(), func(u context.Context) error {
@@ -187,7 +203,7 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 		}
 	})
 
-	each("reads inside the unit see its writes and readers outside don't", func(t T, ctx context.Context, s stores) {
+	each("unit-of-work.reads-own-writes", func(t T, ctx context.Context, s stores) {
 		sid := newStream("Account")
 		err := tarodomain.ExecuteInUnit(ctx, s.provider.CreateUnitOfWork(), func(u context.Context) error {
 			if _, err := s.events.AppendToStream(u, sid, events(1, 2), 0); err != nil {
@@ -210,8 +226,21 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 			if es, _ := s.events.LoadStream(u, sid, 0, 0); !sameInts(numbers(es), []int{1, 2}) {
 				t.Errorf("inside: events = %v", numbers(es))
 			}
-			if _, ok, _ := s.sagas.Load(u, "Transfer", otherID(1)); !ok {
-				t.Errorf("inside: the saga is not visible")
+			saga, ok, _ := s.sagas.Load(u, "Transfer", otherID(1))
+			if !ok || saga.Version != 1 {
+				t.Errorf("inside: the saga = %+v, %v", saga, ok)
+			}
+			// The next save expects the version the unit saved.
+			next := saga.SaveInput()
+			next.CurrentStep = "second"
+			if err := s.sagas.Save(u, next); err != nil {
+				return err
+			}
+			if again, _, _ := s.sagas.Load(u, "Transfer", otherID(1)); again.Version != 2 || again.CurrentStep != "second" {
+				t.Errorf("inside: after the second save = %+v", again)
+			}
+			if err := s.sagas.Save(u, next); !hasCode(err, tarodomain.CodeOptimisticConcurrency) {
+				t.Errorf("inside: a save that expects the first version: err = %v", err)
 			}
 			if ok, _ := s.commands.Exists(u, otherID(1)); !ok {
 				t.Errorf("inside: the command mark is not visible")
@@ -235,9 +264,12 @@ func UnitOfWorkContract(t T, newProvider Factory) {
 		if v, _ := s.events.StreamVersion(ctx, sid); v != 2 {
 			t.Errorf("after commit: version = %d", v)
 		}
+		if saga, _, _ := s.sagas.Load(ctx, "Transfer", otherID(1)); saga.Version != 2 || saga.CurrentStep != "second" {
+			t.Errorf("after commit: the saga = %+v", saga)
+		}
 	})
 
-	each("a nested call joins and never begins", func(t T, ctx context.Context, s stores) {
+	each("unit-of-work.nested-begin-joins", func(t T, ctx context.Context, s stores) {
 		sid, agg := newStream("Account"), tarodomain.NewAggregateID()
 		inner := &countingUnit{UnitOfWork: s.provider.CreateUnitOfWork()}
 		joined := errors.New("inner failed")

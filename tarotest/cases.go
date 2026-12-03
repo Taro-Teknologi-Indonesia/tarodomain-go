@@ -237,12 +237,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"4.16": {
-		"envelope.invalid-ids-rejected", "envelope.context-enriches-events", "envelope.nested-scope-restores-context",
-		"dead-letters.write-and-read", "dead-letters.ids-never-reused",
-		"unit-of-work.commit-atomic", "unit-of-work.rollback-discards", "unit-of-work.nested-begin-joins",
-		"unit-of-work.reads-own-writes",
-	},
 	"4.17": {"saga-store.versioned-fail-conflicts"},
 	"5.3":  {"repository.snapshot-failure-falls-back"},
 	"6.4": {
