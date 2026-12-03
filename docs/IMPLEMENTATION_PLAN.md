@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–5 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3 and 6.1 are complete). Next, Step 6.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–5 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1 and 6.2 are complete). Next, Step 6.3. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -454,9 +454,10 @@ Files: `command_handler.go`, `command_registry.go`, `command_result.go`, `comman
 
 #### Step 6.2: ConcurrencyChecker
 Files: `concurrency_checker.go`, `concurrency_checker_test.go`
-- [ ] `Check(expected, actual, streamID)`, `WithRetry(ctx, op)`, `ComputeDelay(attempt)`
-- [ ] Defaults: 3 retries after 10 / 20 / 40 ms, ±10% jitter, capped at 1 s. Only `OPTIMISTIC_CONCURRENCY` is retried, and the last conflict comes back unchanged. An `OnRetry` hook. The sleeper is a required argument
-- [ ] Tests with `RecordingSleeper`: the delays, giving up after 3 retries, domain and infrastructure errors aren't retried, zero retries, the hook, a cancelled `ctx` stops the loop
+- [x] `Check(expected, actual, streamID)`, `WithRetry(ctx, op)`, `ComputeDelay(attempt)` (attempt counts from 0, like `Backoff.Delay`)
+- [x] Defaults: 3 retries after 10 / 20 / 40 ms, ±10% jitter, capped at 1 s. Only `OPTIMISTIC_CONCURRENCY` is retried (`IsConcurrencyConflict`; never a cancellation), and the last conflict comes back unchanged. An `OnConcurrencyRetry` hook; options `ConcurrencyRetries`, `ConcurrencyBackoff`, `ConcurrencyRandom`. The sleeper is a required argument (`NewConcurrencyChecker` panics on nil)
+- [x] Inside an active unit of work `WithRetry` runs the operation once and returns its error unchanged (§11.5, P16), so only the outermost call retries
+- [x] Tests with `RecordingSleeper`: the delays, giving up after 3 retries, domain and infrastructure errors aren't retried, zero retries, the hook, a cancelled `ctx` stops the loop, a nested `WithRetry` inside a unit hands its conflict to the outer one
 
 #### Step 6.3: Pipelines and dispatcher
 Files: `pipeline.go`, `dispatcher.go`
