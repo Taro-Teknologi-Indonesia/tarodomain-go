@@ -235,6 +235,26 @@ func (s *EventStore) LoadByCorrelationID(ctx context.Context, correlationID taro
 	return out, err
 }
 
+// LoadByIDs implements [tarodomain.EventStoreAdapter].
+func (s *EventStore) LoadByIDs(ctx context.Context, eventIDs []tarodomain.UUID) ([]tarodomain.SerializedEvent, error) {
+	var out []tarodomain.SerializedEvent
+	err := s.db.read(ctx, func(tb tables) error {
+		l := eventLogOf(tb)
+		for _, id := range eventIDs {
+			pos, ok := l.byID[id]
+			if !ok {
+				continue
+			}
+			i := sort.Search(len(l.entries), func(i int) bool { return l.entries[i].pos >= pos })
+			if i < len(l.entries) && l.entries[i].pos == pos {
+				out = append(out, copyEvent(l.entries[i].event))
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // StreamExists implements [tarodomain.EventStoreAdapter].
 func (s *EventStore) StreamExists(ctx context.Context, streamID string) (bool, error) {
 	v, err := s.StreamVersion(ctx, streamID)

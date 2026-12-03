@@ -345,6 +345,48 @@ func EventStoreContract(t T, newProvider Factory) {
 		}
 	})
 
+	each("event-store.load-by-ids", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
+		a, o := newStream("Account"), newStream("Order")
+		full := fullEvent(eventID(3), 3)
+		_, err := s.AppendToStream(ctx, a, events(1, 2), 0)
+		must(t, err)
+		_, err = s.AppendToStream(ctx, o, []tarodomain.SerializedEvent{full, plainEvent(eventID(4), 4)}, 0)
+		must(t, err)
+
+		// The given order, not append order, across streams, with every field.
+		got, err := s.LoadByIDs(ctx, []tarodomain.UUID{eventID(3), eventID(1), eventID(4)})
+		must(t, err)
+		if !sameInts(numbers(got), []int{3, 1, 4}) {
+			t.Fatalf("given order = %v, want [3 1 4]", numbers(got))
+		}
+		if why := sameEvent(full, got[0]); why != "" {
+			t.Errorf("loaded event differs: %s", why)
+		}
+
+		// A missing ID is skipped; an ID given twice comes back twice.
+		got, err = s.LoadByIDs(ctx, []tarodomain.UUID{eventID(2), eventID(99), eventID(2), otherID(7)})
+		must(t, err)
+		if !sameInts(numbers(got), []int{2, 2}) {
+			t.Errorf("with a missing and a repeated ID = %v, want [2 2]", numbers(got))
+		}
+
+		for _, ids := range [][]tarodomain.UUID{nil, {}, {eventID(99)}} {
+			got, err = s.LoadByIDs(ctx, ids)
+			must(t, err)
+			if len(got) != 0 {
+				t.Errorf("LoadByIDs(%v) = %v", ids, numbers(got))
+			}
+		}
+
+		// A deleted stream's events are gone.
+		must(t, s.DeleteStream(ctx, a))
+		got, err = s.LoadByIDs(ctx, []tarodomain.UUID{eventID(1), eventID(4)})
+		must(t, err)
+		if !sameInts(numbers(got), []int{4}) {
+			t.Errorf("after deleting a stream = %v, want [4]", numbers(got))
+		}
+	})
+
 	each("deleting a stream removes it, and is a no-op when missing", func(t T, ctx context.Context, s tarodomain.EventStoreAdapter) {
 		a, b := newStream("Account"), newStream("Account")
 		_, err := s.AppendToStream(ctx, a, events(1, 2), 0)

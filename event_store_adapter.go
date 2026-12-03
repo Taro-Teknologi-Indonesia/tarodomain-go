@@ -93,6 +93,12 @@ type EventStoreAdapter interface {
 	// append order.
 	LoadByCorrelationID(ctx context.Context, correlationID UUID) ([]SerializedEvent, error)
 
+	// LoadByIDs returns the events with the given IDs, in the order the IDs
+	// are given, not append order (§3.2): one event per ID, so an ID given
+	// twice returns its event twice. An ID with no event is skipped. Dead-letter
+	// replay (§21.2) and the SQS wake-up worker (§24.4.3) load events this way.
+	LoadByIDs(ctx context.Context, eventIDs []UUID) ([]SerializedEvent, error)
+
 	// StreamExists reports whether an aggregate stream has any event.
 	StreamExists(ctx context.Context, streamID string) (bool, error)
 

@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13 and 4.14 are complete). Next, complete Steps 4.15–4.17, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.15 are complete). Next, complete Steps 4.16 and 4.17, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -394,9 +394,9 @@ Files: `error_codes.go`, `errors_test.go`, `tarotest/cases.go`
 
 #### Step 4.15: Load events by ID
 Files: `event_store_adapter.go`, `local/event_store.go`, `tarotest/event_store_contract.go`, `tarotest/cases.go`
-- [ ] `EventStoreAdapter.LoadByIDs(ctx, []UUID) ([]SerializedEvent, error)` (§3.2), for dead-letter replay (§21.2) and the SQS wake-up (§24.4.3). Events come back in the order the IDs were given; an ID with no event is skipped
-- [ ] Contract tests: the given order (not append order), a missing ID, an empty list, the same ID twice
-- [ ] The test is named `event-store.load-by-ids`, which leaves the pending list
+- [x] `EventStoreAdapter.LoadByIDs(ctx, []UUID) ([]SerializedEvent, error)` (§3.2), for dead-letter replay (§21.2) and the SQS wake-up (§24.4.3). Events come back in the order the IDs were given, one per ID (an ID given twice returns its event twice, which an SQL adapter gets by reordering its rows in Go); an ID with no event is skipped
+- [x] Contract tests: the given order (not append order), a missing ID, an empty list, the same ID twice, every field round-trips, a deleted stream's events are gone
+- [x] The test is named `event-store.load-by-ids`, which leaves the pending list
 
 #### Step 4.16: Name the cases the existing tests cover
 Files: `tarotest/event_store_contract.go`, `tarotest/saga_store_contract.go`, `tarotest/snapshot_contract.go`, `tarotest/idempotency_contract.go`, `tarotest/cases.go`; then `tarotest/dead_letter_contract.go`, `tarotest/unit_of_work_contract.go`, `envelope_test.go`, `aggregate_test.go`, `tarotest/cases.go` (two commits of five files)

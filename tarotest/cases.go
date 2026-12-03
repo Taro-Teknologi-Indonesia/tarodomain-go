@@ -237,7 +237,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"4.15": {"event-store.load-by-ids"},
 	"4.16": {
 		"envelope.invalid-ids-rejected", "envelope.context-enriches-events", "envelope.nested-scope-restores-context",
 		"event-store.append-and-load-stream", "event-store.stale-append-conflicts", "event-store.new-stream-race-conflicts",
