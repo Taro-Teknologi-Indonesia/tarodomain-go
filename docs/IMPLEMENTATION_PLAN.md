@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18 and 5.1 are complete). Next, Step 5.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1 and 5.2 are complete). Next, Step 5.3. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -429,9 +429,9 @@ Files: `event_registry.go`, `event_registry_test.go`
 
 #### Step 5.2: EventStore wrapper
 Files: `event_store.go`, `event_store_test.go`
-- [ ] `EventStore` wraps an adapter and a registry. It refuses to append an event whose type isn't registered (`UNKNOWN_EVENT_TYPE`) or is registered at another version (`EVENT_VERSION_MISMATCH`). Every event is checked and serialized before the adapter is called, so one bad event stores none
-- [ ] Every load method deserializes through the registry. An unreadable event fails the whole load, with `streamId` (or `correlationId`) added. Subscriptions and raw reads go through `Adapter()`, so catch-up can skip one unreadable event (Step 8.1)
-- [ ] Tests on the local provider (`package tarodomain_test`): typed round trip with envelopes; `$all`, category and correlation reads; unknown type, old version and unserializable payload refused with nothing stored; events an older build stored upcast on read; two goroutines appending, one conflicting
+- [x] `EventStore` wraps an adapter and a registry. It refuses to append an event whose type isn't registered (`UNKNOWN_EVENT_TYPE`) or is registered at another version (`EVENT_VERSION_MISMATCH`). Every event is checked and serialized before the adapter is called, so one bad event stores none
+- [x] Every load method deserializes through the registry. An unreadable event fails the whole load, with `streamId` (or `correlationId`) added. Subscriptions and raw reads go through `Adapter()`, so catch-up can skip one unreadable event (Step 8.1)
+- [x] Tests on the local provider (`package tarodomain_test`): typed round trip with envelopes; `$all`, category and correlation reads; unknown type, old version and unserializable payload refused with nothing stored; events an older build stored upcast on read; two goroutines appending, one conflicting
 
 #### Step 5.3: Repositories
 Files: `repository.go`, `event_sourced_repository.go`, `state_repository.go`, `repository_test.go`
