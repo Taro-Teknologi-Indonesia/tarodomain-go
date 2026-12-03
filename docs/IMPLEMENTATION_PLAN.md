@@ -1,10 +1,10 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 are complete). Next, complete Steps 4.13–4.15, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13 are complete). Next, complete Steps 4.14–4.17, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
-- Follow the execution order below: 0, 4.9–4.15 (4.11 and 4.12 dropped), 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
+- Follow the execution order below: 0, 4.9–4.17 (4.11 and 4.12 dropped), 5–10, A, B, C, 11, 12. Phases 0–4.8 are already complete; the step numbers and their file lists stay stable.
 - Work one step at a time. Each step should create or edit **1–5 files, tests included**. If a step needs more files, split it here first, then write the code.
 - Tick a step's boxes as each item lands, and update the status line above when a phase finishes.
 - A test that needs the local provider goes in the external test package (`package tarodomain_test`), because `local` imports the core (see Risks: import cycles). Other unit tests may sit in `package tarodomain`.
@@ -377,20 +377,37 @@ Files (also edited: `tarotest/unit_of_work_contract.go` and `local/stores_test.g
 Nothing to do: spec v2.0.0 has no tenant, because tenancy belongs to the application, not the framework. The steps keep their numbers so that Step 4.13 keeps its own.
 
 #### Step 4.13: Spec case list
-Files: `tarotest/cases.go`, `tarotest/run.go`
-- [ ] Read `spec/cases/cases.json` with `encoding/json`.
-- [ ] `RunAll` fails if a listed case has no test or a test refers to a case absent from the list.
+Files: `tarotest/cases.go`, `tarotest/run.go`, `tarotest/cases_test.go`
+- [x] Read `spec/cases/cases.json` with `encoding/json` (`ReadCaseList`). The list is read from the working tree at test time, never embedded: the go command leaves submodules out of a module's zip, so an embedded list would break consumers' builds
+- [x] A test names its cases by passing their IDs to `t.Run` as its name (several separated by spaces), on a `*testing.T` or a `tarotest.T`. A word counts as a case ID only when its area is one of the list's areas
+- [x] `RunAll` ends with a `Cases` subtest: it finds the list above the working directory, parses every Go file of the repository (all modules; `spec/`, `testdata` and hidden directories skipped) for the IDs given to `Run`, and fails if a test names a case absent from the list, or a listed case has no test. The Go port offers every `only` scope (`sequencer`, `wake-up-bus`), so every case applies. Inside workerd, with no list to find, it logs and passes
+- [x] A case not yet tested is pending, listed in `tarotest/cases.go` under the step that will test it. A pending case that gains a test fails the check until the step takes it out of the list, so the list only shrinks. Every step that tests a listed case names it and removes it from the pending list
+- [x] `CheckCases` is the comparison of the spec's `cases/check.py`, exported for hosts that collect IDs another way
+- [x] Tests: the real list reads, the repository passes the check, the comparison's four failures, ID detection, the source scan (what counts as a `Run` call, the skipped directories), finding the list upwards. Mutation: removing a pending case fails `local`'s `TestContract/Cases`
 
 #### Step 4.14: Spec v2 error codes
-Files: `error_codes.go`, `errors_test.go`
+Files: `error_codes.go`, `errors_test.go`, `tarotest/cases.go`
 - [ ] Add `SAGA_EVENT_EARLY` (concurrency, so retryable; P9, P19) and `SAGA_STEPS_UNDECLARED` (configuration; P9): §22.2 has 53 codes
 - [ ] Move `COMMAND_ALREADY_PROCESSED` from concurrency to domain, so it is no longer retryable (P5)
 - [ ] Tests: the code count per category, both new codes' categories, and `COMMAND_ALREADY_PROCESSED` not retryable
+- [ ] The tests are named `errors.categories` and `errors.unknown-error-retried`, which leave the pending list (`tarotest/cases.go`, this step's third file)
 
 #### Step 4.15: Load events by ID
-Files: `event_store_adapter.go`, `local/event_store.go`, `tarotest/event_store_contract.go`
+Files: `event_store_adapter.go`, `local/event_store.go`, `tarotest/event_store_contract.go`, `tarotest/cases.go`
 - [ ] `EventStoreAdapter.LoadByIDs(ctx, []UUID) ([]SerializedEvent, error)` (§3.2), for dead-letter replay (§21.2) and the SQS wake-up (§24.4.3). Events come back in the order the IDs were given; an ID with no event is skipped
 - [ ] Contract tests: the given order (not append order), a missing ID, an empty list, the same ID twice
+- [ ] The test is named `event-store.load-by-ids`, which leaves the pending list
+
+#### Step 4.16: Name the cases the existing tests cover
+Files: `tarotest/event_store_contract.go`, `tarotest/saga_store_contract.go`, `tarotest/snapshot_contract.go`, `tarotest/idempotency_contract.go`, `tarotest/cases.go`; then `tarotest/dead_letter_contract.go`, `tarotest/unit_of_work_contract.go`, `envelope_test.go`, `aggregate_test.go`, `tarotest/cases.go` (two commits of five files)
+- [ ] Rename (or wrap in a `t.Run`) the subtests that already test the cases pending for Step 4.16, so each carries its case ID. Read each case's summary first: where an existing test covers less than the summary asks, add what is missing
+- [ ] `event-store.positions-follow-versions` and `event-store.load-stream-after-event` may need new cases; `unit-of-work.reads-own-writes` needs the saga load inside a unit to return the unit's save and the next save to expect its version
+- [ ] Take each named case out of the pending list
+
+#### Step 4.17: Versioned saga fail
+Files: `saga_store.go`, `local/saga_store.go`, `tarotest/saga_store_contract.go`, `tarotest/cases.go`
+- [ ] `SagaStoreAdapter.Fail` takes an expected version (§9.1: `fail(sagaType, sagaId, reason, expectedVersion?)`); zero means unversioned. A versioned fail on a saga at another version is `OPTIMISTIC_CONCURRENCY` and leaves it unchanged (P11; the timeout scheduler of Step 8.4 uses it)
+- [ ] Contract test `saga-store.versioned-fail-conflicts`, out of the pending list
 
 ### Phase 5: Event sourcing (§3.3–3.4, §6, §7)
 

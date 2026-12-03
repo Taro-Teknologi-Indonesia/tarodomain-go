@@ -35,11 +35,19 @@ func Suites() []Suite {
 //	func TestContract(t *testing.T) {
 //		tarotest.RunAll(tarotest.Wrap(t), newProvider)
 //	}
+//
+// It then runs the subtest "Cases", which checks the repository's tests
+// against the spec's case list ([CaseListPath], found in the working directory
+// or above it). A test names the cases it covers by passing their IDs to t.Run
+// as its name. "Cases" fails when a test names a case the list doesn't have,
+// or when a listed case has no test and isn't pending for a step of the plan.
+// Where there is no list to find, as inside workerd, it logs and passes.
 func RunAll(t T, newProvider Factory) {
 	t.Helper()
 	for _, s := range Suites() {
 		t.Run(s.Name, func(t T) { s.Run(t, newProvider) })
 	}
+	t.Run("Cases", checkCaseCoverage)
 }
 
 // Recorder is a [T] that collects failures instead of reporting them to
