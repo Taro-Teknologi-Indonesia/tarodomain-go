@@ -26,6 +26,7 @@ func Suites() []Suite {
 		{"DeadLetter", DeadLetterContract},
 		{"UnitOfWork", UnitOfWorkContract},
 		{"Concurrency", ConcurrencyContract},
+		{"Lease", LeaseContract},
 	}
 }
 

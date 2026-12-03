@@ -41,7 +41,7 @@ func TestSuiteNamesAreUnique(t *testing.T) {
 		}
 		seen[s.Name] = true
 	}
-	if len(seen) != 9 {
+	if len(seen) != 10 {
 		t.Errorf("%d suites", len(seen))
 	}
 }

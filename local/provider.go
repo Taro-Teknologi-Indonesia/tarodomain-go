@@ -23,7 +23,13 @@ func NewProviderWithDatabase(db *Database) *Provider { return &Provider{db: db} 
 var (
 	_ tarodomain.Provider      = (*Provider)(nil)
 	_ tarodomain.ClockProvider = (*Provider)(nil)
+	_ tarodomain.LeaseProvider = (*Provider)(nil)
 )
+
+// CreateLeaseStore implements [tarodomain.LeaseProvider].
+func (p *Provider) CreateLeaseStore() (tarodomain.LeaseStore, error) {
+	return NewLeaseStore(p.db), nil
+}
 
 // Database returns the shared database.
 func (p *Provider) Database() *Database { return p.db }

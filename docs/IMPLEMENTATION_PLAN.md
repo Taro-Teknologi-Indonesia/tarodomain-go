@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.17 are complete). Next, complete Step 4.18, then continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–4 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10 and 4.13–4.18 are complete). Next, continue with Phase 5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -410,12 +410,12 @@ Files (also edited: `local/stores_test.go`, which calls `Fail`): `saga_store.go`
 - [x] Contract test `saga-store.versioned-fail-conflicts`, out of the pending list
 
 #### Step 4.18: Lease store
-Files (also edited: `tarotest/run.go`, which adds the suite to `Suites()`): `lease_store.go`, `local/lease_store.go`, `tarotest/lease_contract.go`, `tarotest/cases.go`
-- [ ] `LeaseStore` (§24.4.2): `Acquire(ctx, name, holder, ttl) (bool, error)`, `Renew(ctx, name, holder, ttl) (bool, error)`, `Release(ctx, name, holder) error`. The doc comments pin down the rules: `Acquire` succeeds on a free or expired lease, and for the holder already holding it, where it extends the lease; `Renew` returns `false` once another holder has taken the lease; `Release` by anyone but the holder changes nothing. A lease saves duplicate work but is not a lock: each leased job must stay correct when two runs overlap after a lease expires
-- [ ] An optional `LeaseProvider` interface (`CreateLeaseStore() (LeaseStore, error)`), so `Provider` is unchanged and a provider without leases skips the suite, as the unit of work suite does. Expiry is measured on the provider's clock (`ClockProvider`), so tests can drive it with `ManualClock`
-- [ ] `local.LeaseStore` in its own table, on the database's clock; `local.Provider` implements `LeaseProvider`
-- [ ] `LeaseContract` with the five cases, each named by its ID: `leases.acquire-free`, `leases.acquire-held-refused`, `leases.acquire-expired`, `leases.renew-lost`, `leases.release`. It needs a provider whose clock the suite can move; where it can't (no `ClockProvider` with a settable clock), the expiry cases wait out a short TTL instead
-- [ ] The five cases leave the pending list
+Files (also edited: `tarotest/run.go`, which adds the suite to `Suites()`; `tarotest/run_test.go`, which counts the suites; and `local/provider.go`): `lease_store.go`, `local/lease_store.go`, `tarotest/lease_contract.go`, `tarotest/cases.go`
+- [x] `LeaseStore` (§24.4.2): `Acquire(ctx, name, holder, ttl) (bool, error)`, `Renew(ctx, name, holder, ttl) (bool, error)`, `Release(ctx, name, holder) error`. The doc comments pin down the rules: `Acquire` succeeds on a free or expired lease, and for the holder already holding it, where it extends the lease; `Renew` returns `false` once another holder has taken the lease; `Release` by anyone but the holder changes nothing. A lease saves duplicate work but is not a lock: each leased job must stay correct when two runs overlap after a lease expires
+- [x] An optional `LeaseProvider` interface (`CreateLeaseStore() (LeaseStore, error)`), so `Provider` is unchanged and a provider without leases skips the suite, as the unit of work suite does. Expiry is measured on the provider's clock (`ClockProvider`), so tests can drive it with `ManualClock`
+- [x] `local.LeaseStore` in its own table, on the database's clock; `local.Provider` implements `LeaseProvider`
+- [x] `LeaseContract` with the five cases, each named by its ID: `leases.acquire-free`, `leases.acquire-held-refused`, `leases.acquire-expired`, `leases.renew-lost`, `leases.release`. It needs a provider whose clock the suite can move; where it can't (no `ClockProvider` with a settable clock), the expiry cases wait out a short TTL instead. Beyond the five: racing acquires (exactly one wins) and argument checks (an empty name or holder, or a TTL that isn't positive, is `INVALID_CONFIGURATION`). A lease is held up to and including its expiry, as the spec's SQL (`expires_at < now`) has it, and `Renew` keeps an expired lease that nobody took
+- [x] The five cases leave the pending list
 
 ### Phase 5: Event sourcing (§3.3–3.4, §6, §7)
 
