@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1 are complete). Next, Step 7.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1–7.2 are complete). Next, Step 7.3. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -497,10 +497,10 @@ Files: `projection.go`, `shard_projection.go`, `projection_test.go`
 
 #### Step 7.2: Saga state machine and compensations
 Files: `saga_state_machine.go`, `compensation.go`, `saga_state_machine_test.go`, `compensation_test.go`
-- [ ] `SagaState` (`Initial`, `Running`, `Compensating`, `Completed`, `Failed`), `HandlerKind`, and `Transition()` for every §13.2 row. `Compensating` + `startsWhen`, which the table leaves out, is `INVALID_SAGA_TRANSITION`
-- [ ] `CompensationStack`: a stack of names with `Push`, `Pop` and `TakeAll` (LIFO), serializable. The factories live in the route table and run at compensation time
-- [ ] Tests: every state × kind cell, LIFO order, JSON round trip
-- [ ] While `Compensating`, `continueWhen` registers that step's compensation and dispatches no forward command; `completedWhen` does not complete the saga (P13).
+- [x] `SagaState` (`SagaInitial`, `SagaStateRunning`, … mapping to `SagaStatus`), `HandlerKind` (`HandlerStartsWhen`, …, since the bare names belong to Step 7.3's generic functions), and `Transition(from, kind) (SagaTransition, error)`, whose `Late` field marks held (P13) and undone (P14) late steps, for every §13.2 row. `Compensating` + `startsWhen`, which the table leaves out, is `INVALID_SAGA_TRANSITION`
+- [x] `CompensationStack`: a stack of names with `Push`, `Pop` and `TakeAll` (LIFO), `Peek`, `Len` and `Names` (oldest first), serializable as a JSON array. `Pop` returns a `CompensationEntry` with the entry's position, for P8's IDs. The factories live in the route table and run at compensation time
+- [x] Tests: every state × kind cell, LIFO order, JSON round trip
+- [ ] While `Compensating`, `continueWhen` registers that step's compensation and dispatches no forward command; `completedWhen` does not complete the saga (P13). The table side holds (`Transition` returns `LateHeld` for both, staying `Compensating`); the handler side lands in Step 7.3
 
 #### Step 7.3: Process manager
 Files: `process_manager.go`, `process_manager_test.go`
