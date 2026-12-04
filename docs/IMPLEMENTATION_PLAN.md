@@ -8,7 +8,7 @@ Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; St
 - Work one step at a time. Each step should create or edit **1–5 files, tests included**. If a step needs more files, split it here first, then write the code.
 - Tick a step's boxes as each item lands, and update the status line above when a phase finishes.
 - A test that needs the local provider goes in the external test package (`package tarodomain_test`), because `local` imports the core (see Risks: import cycles). Other unit tests may sit in `package tarodomain`.
-- Every command in this plan runs inside the dev container. Use the Makefile (`make check`, `make test [RUN=…] [PKG=…]`, `make build`, `make vet`, `make fmt`, `make shell`), which runs itself there through `./dev` from the host; call `./dev <command>` directly only for something no target covers. Nothing is installed on the host (Decisions).
+- Every command in this plan runs inside the dev container. Use the Makefile (`make check`, `make test [RUN=…] [PKG=…]`, `make build`, `make vet`, `make fmt`, `make shell`, `make run CMD="…"`), which runs itself there from the host. Nothing is installed on the host (Decisions).
 - If the code has to depart from the spec, add a row to [Go design decisions](#go-design-decisions) in the same step.
 
 ### Definition of done (every step)
@@ -19,7 +19,7 @@ Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; St
 - [ ] `staticcheck ./...`
 - [ ] `go test -race ./...`
 - [ ] `GOOS=js GOARCH=wasm go build ./...`, so everything that runs on Cloudflare Workers still builds for it (Step 0.4)
-- [ ] The five commands above pass in every module of the repo: `make check` runs them, inside the dev container (from the host it runs itself there through `./dev`), in each directory that has a `go.mod`
+- [ ] The five commands above pass in every module of the repo: `make check` runs them, inside the dev container (from the host it runs itself there), in each directory that has a `go.mod`
 - [ ] Every new exported identifier has a doc comment
 - [ ] The root module's `go.mod` still has no `require` line
 - [ ] The step's boxes are ticked here
@@ -37,7 +37,7 @@ Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; St
 
 ## Decisions
 
-- **Every tool lives in a container; the host stays clean (decided 2026-11-17).** Go, staticcheck, make, Node.js and wrangler are installed in one dev image (`Dockerfile.dev`), never on the laptop. The host needs only a container engine with the `docker` CLI, git and an editor. The engine on the dev machine is [Kiri](https://runkiri.com) (the `kiri` Docker context); the repo files stay engine-neutral (a plain `compose.yaml` and the docker CLI), so any engine that speaks the Docker Engine API runs them. `./dev` is a small POSIX shell script that runs a command, or an interactive shell, in the `dev` service with the repo mounted. No dev-container integration (decided 2026-11-17): the editor edits the repo folder on the host, which the container mounts, and every compile, test and lint runs through `./dev`. CI builds the same image and runs the same commands in it, so there is one definition of the toolchain.
+- **Every tool lives in a container; the host stays clean (decided 2026-11-17).** Go, staticcheck, make, Node.js and wrangler are installed in one dev image (`Dockerfile.dev`), never on the laptop. The host needs only a container engine with the `docker` CLI, git and an editor. The engine on the dev machine is [Kiri](https://runkiri.com) (the `kiri` Docker context); the repo files stay engine-neutral (a plain `compose.yaml` and the docker CLI), so any engine that speaks the Docker Engine API runs them. The Makefile runs a command, or an interactive shell, in the `dev` service with the repo mounted (`docker compose run`); there is no separate wrapper script (the `./dev` script was folded into the Makefile on 2026-12-04). No dev-container integration (decided 2026-11-17): the editor edits the repo folder on the host, which the container mounts, and every compile, test and lint runs through `make`. CI builds the same image and runs the same commands in it, so there is one definition of the toolchain.
 - **The root module depends on the standard library only.** UUIDv7, JSON, hashing, logging (`log/slog`), SQL (`database/sql`) and HTTP (`net/http`) are all there. Code that needs a third-party module (the Cloudflare, PostgreSQL and SQS adapters, and the examples) lives in a nested module with its own `go.mod` and a `replace` directive pointing at the repo root. An application that imports `tarodomain` therefore pulls in nothing else.
 - **Two targets: native and `GOOS=js GOARCH=wasm`.** Go has no first-party Workers runtime; a Go Worker is a WebAssembly module started by JavaScript glue. The core, `local`, `tarotest` and `tarohttp` must build for both, and CI checks that on every push. Tests run natively; the wasm target is only built, except for the contract harness, which runs inside workerd (Step 11.8).
 - **Workers glue: [`workers-go`](https://github.com/syumai/workers-go), standard Go compiler.** It serves an `http.Handler` as the fetch handler and wraps Queues and Cron Triggers. It calls itself experimental, so the adapter uses a small part of it (`workers.Serve`, `cloudflare.GetBinding`, `queues`, `cron`) and pins its version. Its D1 `database/sql` driver has no transactions and no batch (checked 2026-11-17), so the adapter talks to D1 itself through `syscall/js`. TinyGo is the fallback if the standard compiler's module is too large or too slow to start (Risks).
@@ -170,14 +170,14 @@ Files: `Dockerfile.dev`, `compose.yaml`, `dev`, `README.md`
 - [x] The image's default Go is the newest stable release; `go.mod` keeps `go 1.24` as the minimum. Go 1.27.4 and staticcheck 2026.2.2, checked 2026-11-17
 - [x] `compose.yaml`: one `dev` service built from `Dockerfile.dev`, the repo mounted at `/workspace`, named volumes for the Go module and build caches (so they survive the container and stay off the host), and no published ports yet
 - [x] The container runs as a user whose UID and GID match the host's, so files it writes in the mounted repo aren't owned by root. Verify on Kiri
-- [x] `dev`: `./dev` opens a shell, `./dev <command>` runs one (`docker compose run --rm dev …`). It uses the active Docker context and names no engine
+- [x] `dev`: `./dev` opens a shell, `./dev <command>` runs one (`docker compose run --rm dev …`). It uses the active Docker context and names no engine. (Folded into the Makefile on 2026-12-04: `make shell`, `make run CMD=…`.)
 - [x] `./dev go build ./...` and `./dev go vet ./...` pass on the skeleton (its first build)
 - [x] README: prerequisites (a container engine, git), `./dev`, and that nothing else is installed on the host
 - [x] The host has no `go`, `node`, `npm` or `wrangler` on its PATH (true on 2026-11-17)
 
 #### Step 0.4: Tooling and CI
 Files: `Makefile`, `.editorconfig`, `.github/workflows/ci.yml`, `README.md`
-- [x] `make check`: `gofmt -l`, `go vet`, `staticcheck`, `go test -race` and `GOOS=js GOARCH=wasm go build ./...`, in every directory that has a `go.mod`. Nested modules added later are picked up without editing the Makefile. On the host, where there is no Go, each target runs itself again in the dev container through `./dev`, so `make check` works from either side
+- [x] `make check`: `gofmt -l`, `go vet`, `staticcheck`, `go test -race` and `GOOS=js GOARCH=wasm go build ./...`, in every directory that has a `go.mod`. Nested modules added later are picked up without editing the Makefile. On the host, where there is no Go, each target runs itself again in the dev container, so `make check` works from either side
 - [x] `make test` (tests only) and `make fmt`
 - [x] `.editorconfig`: tabs for Go, LF line endings
 - [x] CI: checkout with submodules, build the dev image (with layer caching), run `make check` in it. A second job runs the tests on the oldest supported Go (1.24) by overriding the image's Go version build argument (staticcheck is built in its own stage on the newest Go, because 2026.2.2 doesn't build on 1.24)
@@ -817,7 +817,7 @@ Files: `cloudflare/harness/main.go`, `cloudflare/harness/wrangler.toml`, `cloudf
 - [ ] `wrangler.toml` and `package.json` follow `workers-go`'s standard Go template for the build (compile to wasm, copy the runtime assets); copy them from the template at the pinned version
 - [ ] `scripts/cloudflare-contract.sh` builds the harness, starts `wrangler dev` (local mode, no Cloudflare account needed), calls every suite, and exits non-zero on any failure
 - [ ] `Dockerfile.dev` gains a pinned Node.js LTS and wrangler (installed in the image, with npm's cache in a named volume). `node_modules` must not land in the mounted repo from the host's point of view as root-owned files; check after the first install
-- [ ] Every suite passes on D1 itself, run as `./dev scripts/cloudflare-contract.sh`, confirming the SQLite runs of Step 11.6. workerd and the local D1 run inside the container; no Cloudflare account is needed
+- [ ] Every suite passes on D1 itself, run as `make run CMD=scripts/cloudflare-contract.sh`, confirming the SQLite runs of Step 11.6. workerd and the local D1 run inside the container; no Cloudflare account is needed
 
 #### Step 11.9: Example read model on D1
 Files: `examples/go.mod`, `examples/d1balances/store.go`, `examples/d1balances/store_test.go`

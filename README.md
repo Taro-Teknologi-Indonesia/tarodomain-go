@@ -27,14 +27,17 @@ func TestContract(t *testing.T) {
 
 ## Development
 
-Every tool (Go, and later Node.js and wrangler) runs in a dev container; nothing is installed on the host beyond a container engine with the `docker` CLI and git. The dev machine's engine is [Kiri](https://runkiri.com). `./dev` builds the image on first use (`docker compose build` after editing `Dockerfile.dev`).
+Every tool (Go, and later Node.js and wrangler) runs in a dev container; nothing is installed on the host beyond a container engine with the `docker` CLI and git. The dev machine's engine is [Kiri](https://runkiri.com). `make` builds the image on first use (`docker compose build` after editing `Dockerfile.dev`).
 
 ```sh
 git clone --recurse-submodules <this repo>   # or, after a plain clone: git submodule update --init
-./dev                  # a shell in the dev container
 make check             # gofmt, vet, staticcheck, tests with the race detector, the js/wasm build
-make test              # tests only
+make test              # tests only (RUN=<regexp> to filter, PKG=<packages> to narrow)
+make build             # go build, native and js/wasm
+make vet               # go vet and staticcheck
 make fmt               # gofmt -w
+make shell             # a shell in the dev container
+make run CMD="…"       # any one command in the dev container
 ```
 
 The module's minimum Go version is 1.24.

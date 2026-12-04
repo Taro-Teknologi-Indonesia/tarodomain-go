@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile.dev
     # Match the host user so files written in the mounted repo aren't root's.
-    # ./dev exports HOST_UID and HOST_GID.
+    # The Makefile sets HOST_UID and HOST_GID.
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     working_dir: /workspace
     volumes:
