@@ -3,10 +3,10 @@ package tarodomain
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -114,16 +114,14 @@ func NewUUIDv7() UUID {
 }
 
 // DerivedUUIDv7 returns a valid version 7 UUID whose timestamp is unixMs and
-// whose other 74 bits come from SHA-256(seed, index). The same input always
-// gives the same ID, so a redelivered event recreates the same command IDs.
+// whose other 74 bits come from SHA-256 of the UTF-8 text "<seed>/<index>",
+// the index in decimal (§2.2). The same input always gives the same ID, so a
+// redelivered event recreates the same command IDs. With the seed
+// "<sagaType>/<eventId>" this is the spec's derivation for a command a saga
+// creates; see also SagaCommandID and its siblings.
 func DerivedUUIDv7(seed string, index int, unixMs int64) UUID {
-	h := sha256.New()
-	h.Write([]byte(seed))
-	var idx [8]byte
-	binary.BigEndian.PutUint64(idx[:], uint64(index))
-	h.Write(idx[:])
-	sum := h.Sum(nil)
+	sum := sha256.Sum256([]byte(seed + "/" + strconv.Itoa(index)))
 	var r [10]byte
-	copy(r[:], sum)
+	copy(r[:], sum[:])
 	return newV7(unixMs, r)
 }

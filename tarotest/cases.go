@@ -237,10 +237,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"7.3": {
-		"ids.saga-command-vector", "ids.compensation-command-vector", "ids.late-step-command-vector",
-		"ids.saga-command-id-replaced",
-	},
 	"7.5": {
 		"envelope.saga-command-envelope",
 		"saga.starts-with-version-1", "saga.no-start-skips", "saga.state-machine", "saga.early-event-retryable",
