@@ -3,6 +3,7 @@ package tarodomain_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -175,6 +176,9 @@ func TestSagaTimeoutClaimsFirst(t *testing.T) {
 	}
 	if len(errs.take()) != 0 || r.sagas.ends != 0 {
 		t.Error("a handled timeout reported an error or called Fail")
+	}
+	if marked, err := r.processed.ProcessedEventStore.Exists(context.Background(), "TimedOrder", r.sagaID.String(), timeoutID); err != nil || marked {
+		t.Errorf("the SagaTimeout was marked (%v)", err)
 	}
 }
 
@@ -590,18 +594,49 @@ func TestSagaTimeoutRetryableError(t *testing.T) {
 	}
 }
 
-// A cancelled ctx stops the run before it touches a saga.
+// A ctx cancelled during a handling stops the run there: the dispatch's
+// cancellation is returned, not counted, and the saga is left as it was.
 func TestSagaTimeoutCancelled(t *testing.T) {
 	r := newSagaRig[orderState](t, timedOrderSaga{})
-	s, _ := newTimeoutScheduler(t, r)
-	r.runTo(itemsReserved{})
+	s, errs := newTimeoutScheduler(t, r)
+	before := r.seed(tarodomain.SagaCompensating, "charge", []string{"release"}, orderState{})
 	r.clock.Advance(2 * sagaTimeout)
 	ctx, cancel := context.WithCancel(r.ctx())
-	cancel()
-	if _, err := s.Run(ctx); err == nil {
-		t.Error("a cancelled run returned no error")
+	defer cancel()
+	r.onDispatch = func(ctx context.Context, _ tarodomain.AnyCommand) error {
+		cancel()
+		return ctx.Err()
 	}
-	if rec := r.record(); rec.Status != tarodomain.SagaRunning {
-		t.Errorf("saga %s", rec.Status)
+	got, err := s.Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("run error %v", err)
+	}
+	if got != (tarodomain.TimeoutRun{Examined: 1}) {
+		t.Errorf("run %+v", got)
+	}
+	if rec := r.record(); rec.Status != tarodomain.SagaCompensating || rec.Version != before.Version {
+		t.Errorf("saga %s v%d", rec.Status, rec.Version)
+	}
+	if len(errs.take()) != 0 || len(deadLetters(t, r)) != 0 {
+		t.Error("a cancellation was reported or dead-lettered")
+	}
+}
+
+// Run refuses an active unit of work: a pop saved before its failed
+// dispatch would commit with the caller's unit (P18).
+func TestSagaTimeoutRefusesAnActiveUnit(t *testing.T) {
+	r := newSagaRig[orderState](t, timedOrderSaga{})
+	s, _ := newTimeoutScheduler(t, r)
+	before := r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{})
+	r.clock.Advance(2 * sagaTimeout)
+	err := tarodomain.ExecuteInUnit(r.ctx(), r.provider.CreateUnitOfWork(), func(ctx context.Context) error {
+		_, err := s.Run(ctx)
+		return err
+	})
+	if !hasCode(err, tarodomain.CodeInvalidConfiguration) {
+		t.Errorf("got %v", err)
+	}
+	if rec := r.record(); rec.Version != before.Version || len(r.takeSent()) != 0 {
+		t.Errorf("the run wrote or dispatched: v%d", rec.Version)
 	}
 }

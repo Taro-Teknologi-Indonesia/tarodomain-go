@@ -223,15 +223,26 @@ func (s *SagaTimeoutScheduler[S]) CompensationWindow() time.Duration { return s.
 // didn't undo in its compensations, and writes a SAGA_COMPENSATION_STUCK
 // dead letter: the saga type as handler, the SagaTimeout's ID (the one sent,
 // or a new one when the handler wasn't called), the error, and a
-// SagaCompensationStuck payload. The fail and the dead letter are one unit
-// of work, the active one or a new one, so a conflict or a failed write
-// leaves neither. With no unit to be had, the run writes nothing and
-// reports INVALID_CONFIGURATION.
+// SagaCompensationStuck payload. The fail and the dead letter are one new
+// unit of work, so a conflict or a failed write leaves neither. With no unit
+// to be had, the run writes nothing and reports INVALID_CONFIGURATION.
 //
-// The returned error is for a run that couldn't go on: the query failed or
-// the ctx was cancelled. The result counts what the run did until then.
+// Run must not be called inside an active unit of work: that is
+// INVALID_CONFIGURATION. Each saga's handling and give-up stand on their
+// own, and the run goes on after one fails, so a shared unit would commit a
+// pop saved before its dispatch failed (P18), and the compensation would be
+// lost.
+//
+// The returned error is for a run that couldn't go on: it was called in a
+// unit of work, the query failed, or the ctx was cancelled. The result
+// counts what the run did until then.
 func (s *SagaTimeoutScheduler[S]) Run(ctx context.Context) (TimeoutRun, error) {
 	var run TimeoutRun
+	if _, ok := ActiveUnit(ctx); ok {
+		return run, NewError(CodeInvalidConfiguration,
+			"saga timeout scheduler for "+s.handler.Name()+" runs outside any unit of work; each saga gets its own").
+			WithContext("sagaType", s.handler.Name())
+	}
 	h := s.handler
 	now := Now(ctx)
 	recs, err := h.sagas.LoadTimedOut(ctx, now.Add(-s.timeout), SagaQuery{SagaType: h.def.sagaType, Limit: s.batchSize})
@@ -338,12 +349,9 @@ func (s *SagaTimeoutScheduler[S]) giveUp(ctx context.Context, run *TimeoutRun, r
 	return nil
 }
 
-// inUnit runs work in the active unit of work, else in a new one from the
-// handler. Unlike SagaEventHandler.oneWrite it never runs work without one.
+// inUnit runs work in a new unit of work from the handler. Unlike
+// SagaEventHandler.oneWrite it never runs work without one.
 func (s *SagaTimeoutScheduler[S]) inUnit(ctx context.Context, work func(context.Context) error) error {
-	if _, ok := ActiveUnit(ctx); ok {
-		return work(ctx)
-	}
 	if s.handler.newUnit != nil {
 		if u := s.handler.newUnit(); u != nil {
 			return ExecuteInUnit(ctx, u, work)
