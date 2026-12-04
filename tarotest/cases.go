@@ -237,7 +237,7 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"8.3": {"dead-letters.replay"},
+	"8.8": {"dead-letters.replay"},
 	"8.7": {
 		"catch-up.moves-past-dead-lettered-early", "saga.rebuild-dispatches-nothing",
 		"timeout.claims-first", "timeout.claim-conflict-dropped", "timeout.throw-leaves-saga",

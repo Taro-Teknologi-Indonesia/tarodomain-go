@@ -199,12 +199,13 @@ func (s *SagaTimeoutScheduler[S]) CompensationWindow() time.Duration { return s.
 //     SagaTimeout (NewSagaTimeoutEvent) through its SagaEventHandler, which
 //     claims it COMPENSATING at that version before it dispatches anything,
 //     then compensates (P12).
+//   - A RUNNING saga without one is failed with SagaTimeoutFailureReason, a
+//     versioned write (P11). Its stack stays in its compensations, unrun.
 //   - A COMPENSATING saga last written at least the compensation window
-//     ago is given up on (below), without calling the handler (P20). One
-//     inside the window gets a SagaTimeout too, if the route exists, and
-//     the handler resumes its compensation.
-//   - A saga whose type has no such route is failed with
-//     SagaTimeoutFailureReason, a versioned write (P11).
+//     ago is given up on (below), without calling the handler (P20). Any
+//     other gets a SagaTimeout, whether or not the route exists, and the
+//     handler resumes its stack from the version the query read, with no
+//     claim and without the route, so it is saved only when an entry pops.
 //   - When the handling fails, the error goes to the error hook. A version
 //     conflict or an ended saga drops the saga: it moved on. Any other
 //     retryable error leaves it for the next run, which makes the same
@@ -243,7 +244,7 @@ func (s *SagaTimeoutScheduler[S]) Run(ctx context.Context) (TimeoutRun, error) {
 				NewError(CodeSagaCompensationStuck,
 					fmt.Sprintf("saga %s %s has been compensating for longer than its compensation window, %s",
 						rec.SagaType, rec.SagaID, s.window)))
-		case !routed:
+		case rec.Status == SagaRunning && !routed:
 			err = s.fail(ctx, &run, rec)
 		default:
 			err = s.handle(ctx, &run, rec)

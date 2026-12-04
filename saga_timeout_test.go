@@ -269,26 +269,35 @@ func TestSagaTimeoutCompensating(t *testing.T) {
 		}
 	})
 
-	// A retryable error leaves the saga without a write, so its window keeps
-	// running; past it the run gives up without calling the handler.
-	t.Run("timeout.gives-up-past-window", func(t *testing.T) {
+	// A resume whose first dispatch fails saves nothing, so the saga's
+	// version and UpdatedAt stay as the query read them and its window keeps
+	// running.
+	t.Run("timeout.resume-saves-only-on-pop", func(t *testing.T) {
 		r := newSagaRig[orderState](t, timedOrderSaga{})
 		s, errs := newTimeoutScheduler(t, r)
-		r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
-		before := r.record()
+		before := r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
 		r.onDispatch = func(context.Context, tarodomain.AnyCommand) error {
 			return tarodomain.NewInfrastructureError("DOWN", "the payment service is down")
 		}
 		r.clock.Advance(2 * sagaTimeout)
+		r.log.take()
 		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
 		if rec := r.record(); rec.Version != before.Version || !rec.UpdatedAt.Equal(before.UpdatedAt) {
-			t.Errorf("a retryable error wrote the saga: v%d at %s", rec.Version, rec.UpdatedAt)
+			t.Errorf("a failed resume wrote the saga: v%d at %s", rec.Version, rec.UpdatedAt)
+		}
+		if got := r.log.take(); !slices.Equal(got, []string{"dispatch refund"}) {
+			t.Errorf("ops %q", got)
 		}
 		if len(errs.take()) != 1 {
 			t.Error("the error isn't reported")
 		}
-		r.sentDo()
+	})
 
+	// Past the window the run gives up without calling the handler.
+	t.Run("timeout.gives-up-past-window", func(t *testing.T) {
+		r := newSagaRig[orderState](t, timedOrderSaga{})
+		s, _ := newTimeoutScheduler(t, r)
+		before := r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
 		r.clock.Set(before.UpdatedAt.Add(s.CompensationWindow()))
 		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
 		checkStuck(t, r, []string{"release", "refund"}, timeoutID(r, before), tarodomain.CodeSagaCompensationStuck)
@@ -363,16 +372,20 @@ func TestSagaTimeoutCompensating(t *testing.T) {
 		}
 	})
 
-	// A saga type with no SagaTimeout route fails a compensating saga too
-	// (§19.1 step 2.4).
-	t.Run("without a route", func(t *testing.T) {
+	// A saga type with no SagaTimeout route resumes a compensating saga
+	// like any other; "timeout" is for a RUNNING saga only (§19.1).
+	t.Run("timeout.compensating-without-handler-resumed", func(t *testing.T) {
 		r := newSagaRig[orderState](t, orderSaga{})
 		s, _ := newTimeoutScheduler(t, r)
 		r.seed(tarodomain.SagaCompensating, "charge", []string{"release"}, orderState{})
 		r.clock.Advance(2 * sagaTimeout)
-		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1})
-		if rec := r.record(); rec.Status != tarodomain.SagaFailed || rec.FailureReason != tarodomain.SagaTimeoutFailureReason {
-			t.Errorf("saga %s %q", rec.Status, rec.FailureReason)
+		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Handled: 1})
+		if got := r.sentDo(); !slices.Equal(got, []string{"release"}) {
+			t.Errorf("dispatched %v", got)
+		}
+		if rec := r.record(); rec.Status != tarodomain.SagaFailed || rec.FailureReason == tarodomain.SagaTimeoutFailureReason ||
+			len(rec.Compensations) != 0 {
+			t.Errorf("saga %s %q %v", rec.Status, rec.FailureReason, rec.Compensations)
 		}
 	})
 }

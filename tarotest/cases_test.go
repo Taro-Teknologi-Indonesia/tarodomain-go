@@ -17,7 +17,7 @@ func TestTheSpecCaseListReads(t *testing.T) {
 	if want, _ := filepath.Abs(".."); root != want {
 		t.Errorf("root = %s, want %s", root, want)
 	}
-	if list.Version != "2.1.0" || len(list.Cases) < 100 {
+	if list.Version != "2.1.1" || len(list.Cases) < 100 {
 		t.Errorf("version %q with %d cases", list.Version, len(list.Cases))
 	}
 	for _, c := range list.Cases {
