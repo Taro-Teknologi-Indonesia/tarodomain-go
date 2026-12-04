@@ -125,6 +125,7 @@ The spec assumes JavaScript in places. These rows are where the Go port delibera
 | `SagaEventHandler` dispatches before saving (§13.3) | Same, plus a per-saga mailbox carried in the `ctx`. An event for a saga that is still being handled in the same call chain waits until that saga is saved. **(Rust)** | With synchronous delivery, a dispatched command publishes the next event before the saga is saved. |
 | Subscription `lastSeen` only moves forward (§18.2) | Adapters order by an append **position**, not by event ID, and refuse to move a cursor back. **(Rust)** | Event IDs don't order events within one millisecond or across servers. |
 | Catch-up retries a failing event forever (§18.3) | Same by default. The opt-in `CatchUpMaxAttempts(n)` dead-letters the event after `n` runs. **(Rust)** | A permanently stuck subscription is otherwise invisible. |
+| `DeadLetterStore` has `write`, `list`, `get`, `getById`, `delete`, `count`, `deleteOld`; a failed replay leaves the entry "with the new error" (§21.1, §21.2) | Plus `RecordFailure(ctx, id, errorCode, errorMessage)`, which replaces the entry's error and adds one to `Attempts` in place. | The interface has no way to change an entry, and writing a new entry and deleting the old one would change the ID an operator replays by. |
 | `loadTimedOut(threshold, { maxCount })` (§19.1) | `LoadTimedOut(ctx, before, SagaQuery{SagaType, Limit})`. **(Rust)** | With one scheduler per saga type (§19.3), filtering after the query would let other types fill the limit. |
 | The saga's `processed_events` mark is a plain insert whose key rejects a repeat (§13.3, P10) | `ProcessedEventStore.MarkProcessed` stays idempotent. Inside the one write, the saga handler reads the mark first (`Exists`) and treats a mark as a repeat, writing nothing. Two runs that both pass the read also both save the saga at the version they loaded, so the second save conflicts and its retry finds the mark. Without a unit of work the save and the mark are two writes. | One store contract serves projections and sagas, and the versioned save already decides a race between two runs. |
 | `UnitOfWork` `begin` / `commit` / `rollback` (§11.4) | Kept, plus `ExecuteInUnit(ctx, unit, func(ctx) error)`, which puts the unit in the `ctx` it passes to the work. Adapters find it with `ActiveUnit(ctx)` and a type assertion. A nested call, or a strong dispatch inside one, joins the active unit and isn't retried on its own. **(Rust)** | A saga dispatching from inside a strong command has to share its transaction. |
@@ -602,13 +603,14 @@ Files: `rebuild_test.go`, `timeout_integration_test.go`, `catch_up_test.go`, `tr
 
 #### Step 8.8: Dead-letter replay
 
-Files: `dead_letter_writer.go`, `dead_letter_replay_test.go`
+Files: `dead_letter_writer.go`, `dead_letter_replay_test.go`, `dead_letter_store.go`, `local/dead_letter.go`, `tarotest/dead_letter_contract.go`
 
+- [ ] `DeadLetterStore.RecordFailure(ctx, id, errorCode, errorMessage)` (design table): replaces the entry's error code and message and adds one to `Attempts`, keeping its ID, event and `CreatedAt`. A missing ID is a no-op, as for `Delete`. The local provider implements it; the PostgreSQL and D1 adapters get it with their dead-letter stores (Steps A.5 and 11.5), through the contract
 - [ ] `DeadLetterWriter.Replay(ctx, id)` (§21.2): loads the entry, loads its event from the event store by ID (`LoadByIDs`), deserializes it through the `EventRegistry`, and hands it to the handler named in the entry, as the queue consumer would. The writer takes the handlers it can route to by name
 - [ ] A `SAGA_COMPENSATION_STUCK` entry has no stored event: it goes to the named saga handler's `ReplayCompensationStuck` (Step 8.4, P20)
-- [ ] On success the entry is deleted; on failure it stays, with the new error. An unknown handler name is `INVALID_CONFIGURATION`, and a missing entry or event is reported, not skipped
+- [ ] On success the entry is deleted; on failure it stays, with the new error (`RecordFailure`), in the same unit of work as the replay's writes when there is one. An unknown handler name is `INVALID_CONFIGURATION`, and a missing entry or event is reported, not skipped
 - [ ] A handler's idempotency applies as usual, so replaying an event the handler has since marked is a repeat (§14.2); an early saga event dead-lettered after its window (P19) is handled once the step before it is saved
-- [ ] Tests (`dead-letters.replay`): a replayed projection event, a repeat, a failing replay keeps the entry with the new error, a stuck compensation routed to the saga handler, an unknown handler
+- [ ] Tests (`dead-letters.replay`): a replayed projection event, a repeat, a failing replay keeps the entry under its ID with the new error and one more attempt, a stuck compensation routed to the saga handler, an unknown handler. The dead-letter contract gains `RecordFailure`: the error replaced, `Attempts` up by one, ID and `CreatedAt` kept, a missing ID a no-op
 
 ### Phase 9: DI, builder, validation, runtime and HTTP API (§23, §25, §26.1, §29)
 
