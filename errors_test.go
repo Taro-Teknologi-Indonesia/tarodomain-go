@@ -21,15 +21,15 @@ func testErrorCodeCounts(t *testing.T) {
 		counts[cat]++
 	}
 	want := map[ErrorCategory]int{
-		CategoryDomain: 20, CategoryConcurrency: 3, CategoryInfrastructure: 18, CategoryConfiguration: 12,
+		CategoryDomain: 21, CategoryConcurrency: 3, CategoryInfrastructure: 18, CategoryConfiguration: 12,
 	}
 	for cat, n := range want {
 		if counts[cat] != n {
 			t.Errorf("%s: got %d codes, want %d", cat, counts[cat], n)
 		}
 	}
-	if len(ErrorCodes()) != 53 {
-		t.Errorf("got %d codes, want 53", len(ErrorCodes()))
+	if len(ErrorCodes()) != 54 {
+		t.Errorf("got %d codes, want 54", len(ErrorCodes()))
 	}
 	for code, want := range map[ErrorCode]ErrorCategory{
 		CodeCommandAlreadyProcessed: CategoryDomain,

@@ -81,6 +81,13 @@ type SagaEventHandlerConfig struct {
 //     has finished its event. If that handling fails, the waiting events
 //     are dropped: the failure reaches the publisher, and catch-up delivers
 //     them again.
+//   - A SagaTimeout (§19.2) has no mark and isn't retried on a conflict.
+//     For a RUNNING saga the handler first claims it: a save as
+//     COMPENSATING, expecting the event's SagaVersion, that dispatches
+//     nothing. Only then does it compensate (P12). A COMPENSATING saga
+//     resumes popping its stack (P20). A saga at another version is a
+//     conflict, an ended one SAGA_ALREADY_COMPLETED; both go to the
+//     scheduler.
 type SagaEventHandler[S any] struct {
 	def         *SagaDefinition[S]
 	sagas       SagaStoreAdapter
@@ -158,6 +165,10 @@ func (h *SagaEventHandler[S]) Handle(ctx context.Context, event DomainEvent) err
 var errSagaEventRepeat = errors.New("tarodomain: saga event already processed")
 
 func (h *SagaEventHandler[S]) handleEvent(ctx context.Context, event DomainEvent) error {
+	if event.Name() == SagaTimeoutEventName {
+		_, inUnit := ActiveUnit(ctx)
+		return h.timeout(ctx, event, inUnit)
+	}
 	err := h.checker.WithRetry(ctx, func(ctx context.Context) error {
 		_, inUnit := ActiveUnit(ctx)
 		return h.attempt(ctx, event, inUnit)
@@ -228,9 +239,13 @@ func (h *SagaEventHandler[S]) attempt(ctx context.Context, event DomainEvent, in
 			return h.finish(ctx, saga, env.ID, true)
 		})
 	}
-	// Compensating (P7): one stack entry per save. The handler's own
-	// commands go with the first entry; the save that ends the saga FAILED
-	// finishes the event and carries the mark.
+	return h.compensate(ctx, saga, cmds, env, inUnit, true)
+}
+
+// compensate pops a COMPENSATING saga's stack (P7): one stack entry per
+// save. The handler's own commands go with the first entry; the save that
+// ends the saga FAILED finishes the event, and with mark carries its mark.
+func (h *SagaEventHandler[S]) compensate(ctx context.Context, saga *SagaInstance[S], cmds []AnyCommand, env EventEnvelope, inUnit, mark bool) error {
 	for saga.status == SagaStateCompensating {
 		entry, err := saga.PopCompensation(env)
 		if err != nil {
@@ -240,12 +255,75 @@ func (h *SagaEventHandler[S]) attempt(ctx context.Context, event DomainEvent, in
 		cmds = nil
 		last := saga.status != SagaStateCompensating
 		if err := h.step(ctx, batch, inUnit, func(ctx context.Context) error {
-			return h.finish(ctx, saga, env.ID, last)
+			return h.finish(ctx, saga, env.ID, mark && last)
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// timeout handles a SagaTimeout (§13.3, §19.1). The saga must still be at
+// the version the scheduler's query read. Nothing is retried here: a
+// conflict means the saga moved on, and goes to the scheduler.
+//
+// A RUNNING saga runs its CompensateWhen route for SagaTimeout, then is
+// claimed, saved COMPENSATING at that version, before any dispatch, so a
+// late event that races it conflicts and finds it compensating (P12).
+//
+// A COMPENSATING saga resumes (P20): the stack pops on, one entry per save,
+// with no claim and without the route. Running the route again would send
+// its commands again under new IDs, since each run's SagaTimeout has its
+// own; the entries' commands keep theirs (P8). There is no claim because a
+// compensating saga can't complete, and a claim would move UpdatedAt on, so
+// a saga that keeps failing would never pass its compensation window.
+func (h *SagaEventHandler[S]) timeout(ctx context.Context, event DomainEvent, inUnit bool) error {
+	rec, ok := EventAs[SagaTimeout](event)
+	if !ok {
+		return NewError(CodeInvalidConfiguration,
+			fmt.Sprintf("event %s has payload type %T, not tarodomain.SagaTimeout", event.Name(), event.Payload())).
+			WithContext("sagaType", h.def.sagaType).WithContext("eventId", event.Envelope().ID.String())
+	}
+	t := rec.Event
+	stored, found, err := h.sagas.Load(ctx, h.def.sagaType, t.SagaID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return NewError(CodeSagaNotStarted, "saga "+h.def.sagaType+" "+t.SagaID.String()+" doesn't exist").
+			WithContext("sagaType", h.def.sagaType).WithContext("sagaId", t.SagaID.String())
+	}
+	if stored.Version != t.SagaVersion {
+		return SagaVersionConflict(h.def.sagaType, t.SagaID, t.SagaVersion, stored.Version)
+	}
+	saga, err := h.def.Restore(stored)
+	if err != nil {
+		return err
+	}
+	switch saga.status {
+	case SagaStateCompensating:
+		return h.compensate(ctx, saga, nil, event.Envelope(), inUnit, false)
+	case SagaStateCompleted, SagaStateFailed:
+		return NewError(CodeSagaAlreadyCompleted, "saga "+h.def.sagaType+" "+t.SagaID.String()+" has ended").
+			WithContext("sagaType", h.def.sagaType).WithContext("sagaId", t.SagaID.String())
+	}
+	if _, ok := h.def.routes[SagaTimeoutEventName][HandlerCompensateWhen]; !ok {
+		return NewError(CodeInvalidConfiguration, "saga "+h.def.sagaType+" has no CompensateWhen route for SagaTimeout").
+			WithContext("sagaType", h.def.sagaType)
+	}
+	cmds, err := saga.Handle(event)
+	if err != nil {
+		return err
+	}
+	if saga.status != SagaStateCompensating {
+		return NewError(CodeInvalidSagaTransition, "a SagaTimeout left saga "+h.def.sagaType+" "+string(saga.status)).
+			WithContext("sagaType", h.def.sagaType).WithContext("sagaId", t.SagaID.String()).
+			WithContext("state", string(saga.status))
+	}
+	if err := h.finish(ctx, saga, UUID{}, false); err != nil {
+		return err
+	}
+	return h.compensate(ctx, saga, cmds, event.Envelope(), inUnit, false)
 }
 
 // step dispatches cmds and runs write: dispatch first outside a unit of

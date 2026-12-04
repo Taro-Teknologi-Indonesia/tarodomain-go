@@ -57,6 +57,7 @@ type SagaRoutes[S any] struct {
 	stepsSet      bool
 	compensations map[string]CompensationFactory[S]
 	earlyWindow   time.Duration
+	compWindow    time.Duration
 	err           *Error
 }
 
@@ -95,6 +96,22 @@ func (r *SagaRoutes[S]) EarlyEventWindow(d time.Duration) {
 		return
 	}
 	r.earlyWindow = d
+}
+
+// CompensationWindow sets how long after its last write a timed-out
+// COMPENSATING saga is still resumed (§19.1, P20). Past it, the timeout
+// scheduler gives up on the saga. The default is the longer of
+// DefaultCompensationWindow and twice the saga type's timeout.
+func (r *SagaRoutes[S]) CompensationWindow(d time.Duration) {
+	if r.err != nil {
+		return
+	}
+	if d <= 0 {
+		r.fail(NewError(CodeInvalidConfiguration, "a saga's compensation window must be positive").
+			WithContext("compensationWindow", d.String()))
+		return
+	}
+	r.compWindow = d
 }
 
 func (r *SagaRoutes[S]) fail(err *Error) {
@@ -220,6 +237,7 @@ type SagaDefinition[S any] struct {
 	stepOf        map[string]string
 	compensations map[string]CompensationFactory[S]
 	earlyWindow   time.Duration
+	compWindow    time.Duration
 }
 
 // NewSagaDefinition reads and checks the saga type's routes. An empty type,
@@ -242,7 +260,7 @@ func NewSagaDefinition[S any](pm ProcessManager[S]) (*SagaDefinition[S], error) 
 	}
 	d := &SagaDefinition[S]{
 		sagaType: sagaType, routes: r.routes, steps: r.steps, stepOf: map[string]string{},
-		compensations: r.compensations, earlyWindow: r.earlyWindow,
+		compensations: r.compensations, earlyWindow: r.earlyWindow, compWindow: r.compWindow,
 	}
 	starts := false
 	declared := map[string]bool{}
@@ -313,6 +331,11 @@ func (d *SagaDefinition[S]) StepOf(eventName string) (string, bool) {
 
 // EarlyEventWindow returns how long an early event is retried (P19).
 func (d *SagaDefinition[S]) EarlyEventWindow() time.Duration { return d.earlyWindow }
+
+// CompensationWindow returns the window the saga type sets with
+// SagaRoutes.CompensationWindow, or 0 when it sets none and the timeout
+// scheduler derives it (P20).
+func (d *SagaDefinition[S]) CompensationWindow() time.Duration { return d.compWindow }
 
 // New returns a saga that hasn't started: state SagaInitial, the zero S,
 // version 0.

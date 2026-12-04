@@ -76,6 +76,7 @@ const (
 	CodeSagaNotStarted                ErrorCode = "SAGA_NOT_STARTED"
 	CodeCompensationFailed            ErrorCode = "COMPENSATION_FAILED"
 	CodeSagaTimeout                   ErrorCode = "SAGA_TIMEOUT"
+	CodeSagaCompensationStuck         ErrorCode = "SAGA_COMPENSATION_STUCK"
 	CodeInvalidSagaTransition         ErrorCode = "INVALID_SAGA_TRANSITION"
 	CodeValueObjectInvalid            ErrorCode = "VALUE_OBJECT_INVALID"
 	CodeIncomparableValue             ErrorCode = "INCOMPARABLE_VALUE"
@@ -145,7 +146,7 @@ var allErrorCodes = func() []ErrorCode {
 			CodeAggregateAlreadyExists, CodeAggregateNotFound, CodeInvalidAggregateState,
 			CodeCommandValidation, CodeInvalidCommandID, CodeInvalidCommandCorrelationID,
 			CodeInvalidCommandCausationID, CodeSagaAlreadyCompleted, CodeSagaAlreadyStarted,
-			CodeSagaNotStarted, CodeCompensationFailed, CodeSagaTimeout,
+			CodeSagaNotStarted, CodeCompensationFailed, CodeSagaTimeout, CodeSagaCompensationStuck,
 			CodeInvalidSagaTransition, CodeValueObjectInvalid, CodeIncomparableValue,
 			CodeValueObjectConstructionFailed,
 		}},
