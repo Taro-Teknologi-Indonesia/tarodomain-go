@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1–7.3 are complete). Next, Step 7.4. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1–7.4 are complete). Next, Step 7.5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -127,6 +127,7 @@ The spec assumes JavaScript in places. These rows are where the Go port delibera
 | Catch-up retries a failing event forever (§18.3) | Same by default. The opt-in `CatchUpMaxAttempts(n)` dead-letters the event after `n` runs. **(Rust)** | A permanently stuck subscription is otherwise invisible. |
 | A timeout handler that throws marks the saga `FAILED` (§19.1) | Only a non-retryable error does. A retryable one leaves the saga for the next run. The `SagaTimeout` ID is derived from the saga's type, ID and `UpdatedAt`. A saga already `COMPENSATING` when it times out is failed without calling the handler. **(Rust)** | A transient error shouldn't fail a saga for good, a retry must dispatch the same command IDs, and a compensating saga could otherwise never end. |
 | `loadTimedOut(threshold, { maxCount })` (§19.1) | `LoadTimedOut(ctx, before, SagaQuery{SagaType, Limit})`. **(Rust)** | With one scheduler per saga type (§19.3), filtering after the query would let other types fill the limit. |
+| The saga's `processed_events` mark is a plain insert whose key rejects a repeat (§13.3, P10) | `ProcessedEventStore.MarkProcessed` stays idempotent. Inside the one write, the saga handler reads the mark first (`Exists`) and treats a mark as a repeat, writing nothing. Two runs that both pass the read also both save the saga at the version they loaded, so the second save conflicts and its retry finds the mark. Without a unit of work the save and the mark are two writes. | One store contract serves projections and sagas, and the versioned save already decides a race between two runs. |
 | `UnitOfWork` `begin` / `commit` / `rollback` (§11.4) | Kept, plus `ExecuteInUnit(ctx, unit, func(ctx) error)`, which puts the unit in the `ctx` it passes to the work. Adapters find it with `ActiveUnit(ctx)` and a type assertion. A nested call, or a strong dispatch inside one, joins the active unit and isn't retried on its own. **(Rust)** | A saga dispatching from inside a strong command has to share its transaction. |
 | `Token<T>` / `Container` (§23) | `NewToken[T](name)` and generic functions `Bind`, `BindSingleton`, `BindScoped`, `BindTransient`, `BindInstance`, `Resolve` over a `*Container`. | Type-safe resolution without reflection or casts in user code. |
 | `Framework.build() → Promise<Framework>` (§25) | `builder.Build(ctx) (*Framework, error)`. One runtime per process; the provider (for example a `*sql.DB`) is shared. | |
@@ -470,7 +471,7 @@ Files (also edited: `unit_of_work.go` for `AfterCommit`, with its test in `unit_
 - [x] `CommandDispatcher`: `NewCommandDispatcher(defaultMode, strong, eventual)` (the default mode's pipeline is required; both pipelines share one registry); routes by the registration's consistency, else the default (§11.3); `Dispatch(ctx, command)`, `DispatchAll(ctx, commands, continueOnError)`, `CanDispatch`, `Resolve` (registration and pipeline)
 - [x] A command dispatched inside an active unit joins it without beginning, committing, or rolling back its own unit (P15). Every strong command's mark, nested or not, is written in the same unit as its events (P17).
 - [x] No retry happens inside an active unit: conflicts in nested commands or versioned saga saves propagate to the outermost retry, which reruns the whole attempt (P16).
-- [ ] In an active unit, a saga handler saves its saga and idempotency mark before dispatching follow-up commands, and same-transaction reads observe that save (P18). The pipeline side holds (a nested dispatch reads through the unit, and the local unit reads its own writes); the saga side lands in Step 7.4
+- [x] In an active unit, a saga handler saves its saga and idempotency mark before dispatching follow-up commands, and same-transaction reads observe that save (P18). The pipeline side holds (a nested dispatch reads through the unit, and the local unit reads its own writes); the saga side landed in Step 7.4
 - Behaviour tests come with Step 6.4
 
 #### Step 6.4: Pipeline tests
@@ -517,14 +518,15 @@ Files (also edited: `uuid.go`, whose `DerivedUUIDv7` now hashes the text `"<seed
 
 #### Step 7.4: Saga event handler
 Files: `saga_event_handler.go`
-- [ ] The §13.3 flow, steps 1–9. Commands go through a `SagaCommandDispatch` function, so the rebuilder can pass one that discards them
-- [ ] An event for a completed or failed saga is recorded and skipped, not an error. An event a running saga has no handler for is skipped without saving, so it doesn't push back the timeout
-- [ ] Per-saga mailbox carried in the `ctx` (design table). Events that wait in the mailbox are dropped if the saga's handling fails: the failure reaches the publisher, which retries or leaves them to catch-up
-- [ ] On a version-conflict save, reload and handle the event through `ConcurrencyChecker`; in strong mode propagate the conflict to the enclosing command for its whole-unit retry (P1).
-- [ ] Require each saga type to declare its steps and `stepOf` (declared in the route table since Step 7.3). An event for a step after the next expected one returns retryable `SAGA_EVENT_EARLY`, writes nothing, and is not marked. Build validation reports `SAGA_STEPS_UNDECLARED` if declared steps or handled-event mappings are missing (P9).
-- [ ] An early event older than `earlyEventWindow` (15 minutes by default, measured from `OccurredAt`) is dead-lettered with `SAGA_EVENT_EARLY` and acknowledged but left unmarked; catch-up can later replay it after the saga advances (P19).
-- [ ] Save the saga and processed-event mark as one write; a duplicate mark key means acknowledge as a repeat (P10).
-- [ ] For a `Failed` saga, a late `continueWhen` or `completedWhen` event dispatches only that step's compensation; the saga remains failed. Derive undo command IDs as `<sagaType>/<sagaId>/late/<stepName>/<index>` and match the spec test vector (P14).
+- [x] `NewSagaEventHandler(definition, SagaEventHandlerConfig{Sagas, Processed, DeadLetters, Dispatch, NewUnit, Checker})`, named after the saga type; `DispatchSagaCommandsThrough(dispatcher)` and `DiscardSagaCommands` are the two dispatches. Only a `RUNNING` saga has early events: once compensating or failed, a later step's event is a late step (P13, P14). The `SagaTimeout` claim (P12) lands with Step 8.4
+- [x] The §13.3 flow, steps 1–9. Commands go through a `SagaCommandDispatch` function, so the rebuilder can pass one that discards them
+- [x] An event for a completed or failed saga is recorded and skipped, not an error. An event a running saga has no handler for is skipped without saving, so it doesn't push back the timeout
+- [x] Per-saga mailbox carried in the `ctx` (design table). Events that wait in the mailbox are dropped if the saga's handling fails: the failure reaches the publisher, which retries or leaves them to catch-up
+- [x] On a version-conflict save, reload and handle the event through `ConcurrencyChecker`; in strong mode propagate the conflict to the enclosing command for its whole-unit retry (P1).
+- [x] Require each saga type to declare its steps and `stepOf` (declared in the route table since Step 7.3). An event for a step after the next expected one returns retryable `SAGA_EVENT_EARLY`, writes nothing, and is not marked. Build validation reports `SAGA_STEPS_UNDECLARED` if declared steps or handled-event mappings are missing (P9).
+- [x] An early event older than `earlyEventWindow` (15 minutes by default, measured from `OccurredAt`) is dead-lettered with `SAGA_EVENT_EARLY` and acknowledged but left unmarked; catch-up can later replay it after the saga advances (P19).
+- [x] Save the saga and processed-event mark as one write; a duplicate mark key means acknowledge as a repeat (P10).
+- [x] For a `Failed` saga, a late `continueWhen` or `completedWhen` event dispatches only that step's compensation; the saga remains failed. Derive undo command IDs as `<sagaType>/<sagaId>/late/<stepName>/<index>` and match the spec test vector (P14).
 - Behaviour tests come with Step 7.5
 
 #### Step 7.5: Projection and saga tests
