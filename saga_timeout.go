@@ -147,10 +147,17 @@ type SagaTimeoutScheduler[S any] struct {
 // NewSagaTimeoutScheduler returns the scheduler of the handler's saga type.
 // A nil handler, a timeout that isn't positive, or a compensation window no
 // longer than the timeout is INVALID_CONFIGURATION (§13.1, §29.1): the
-// scheduler would give up on every compensating saga it found.
+// scheduler would give up on every compensating saga it found. So is a
+// handler with no NewUnit: giving up writes the fail and the dead letter in
+// one unit of work (§19.1, P20).
 func NewSagaTimeoutScheduler[S any](handler *SagaEventHandler[S], timeout time.Duration, opts ...SagaTimeoutOption) (*SagaTimeoutScheduler[S], error) {
 	if handler == nil {
 		return nil, NewError(CodeInvalidConfiguration, "saga timeout scheduler needs a saga event handler")
+	}
+	if handler.newUnit == nil {
+		return nil, NewError(CodeInvalidConfiguration,
+			"saga timeout scheduler for "+handler.Name()+" needs a saga event handler with units of work (NewUnit)").
+			WithContext("sagaType", handler.Name())
 	}
 	if timeout <= 0 {
 		return nil, NewError(CodeInvalidConfiguration, "saga "+handler.Name()+" needs a positive timeout").
@@ -216,8 +223,10 @@ func (s *SagaTimeoutScheduler[S]) CompensationWindow() time.Duration { return s.
 // didn't undo in its compensations, and writes a SAGA_COMPENSATION_STUCK
 // dead letter: the saga type as handler, the SagaTimeout's ID (the one sent,
 // or a new one when the handler wasn't called), the error, and a
-// SagaCompensationStuck payload. The fail and the dead letter are one write
-// when the handler has units of work, so a conflict writes neither.
+// SagaCompensationStuck payload. The fail and the dead letter are one unit
+// of work, the active one or a new one, so a conflict or a failed write
+// leaves neither. With no unit to be had, the run writes nothing and
+// reports INVALID_CONFIGURATION.
 //
 // The returned error is for a run that couldn't go on: the query failed or
 // the ctx was cancelled. The result counts what the run did until then.
@@ -287,7 +296,7 @@ func (s *SagaTimeoutScheduler[S]) handle(ctx context.Context, run *TimeoutRun, r
 // cancellation.
 func (s *SagaTimeoutScheduler[S]) giveUp(ctx context.Context, run *TimeoutRun, rec SagaRecord, eventID UUID, cause error) error {
 	h := s.handler
-	err := h.oneWrite(ctx, func(ctx context.Context) error {
+	err := s.inUnit(ctx, func(ctx context.Context) error {
 		cur, found, err := h.sagas.Load(ctx, rec.SagaType, rec.SagaID)
 		if err != nil {
 			return err
@@ -327,6 +336,22 @@ func (s *SagaTimeoutScheduler[S]) giveUp(ctx context.Context, run *TimeoutRun, r
 		run.RetryLater++
 	}
 	return nil
+}
+
+// inUnit runs work in the active unit of work, else in a new one from the
+// handler. Unlike SagaEventHandler.oneWrite it never runs work without one.
+func (s *SagaTimeoutScheduler[S]) inUnit(ctx context.Context, work func(context.Context) error) error {
+	if _, ok := ActiveUnit(ctx); ok {
+		return work(ctx)
+	}
+	if s.handler.newUnit != nil {
+		if u := s.handler.newUnit(); u != nil {
+			return ExecuteInUnit(ctx, u, work)
+		}
+	}
+	return NewError(CodeInvalidConfiguration,
+		"saga "+s.handler.Name()+" can't give up on a saga without a unit of work for the fail and the dead letter").
+		WithContext("sagaType", s.handler.Name())
 }
 
 // errSagaMovedOn ends a give-up whose reload found the saga ended.

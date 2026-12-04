@@ -394,7 +394,9 @@ func TestSagaTimeoutCompensating(t *testing.T) {
 // newest first, a versioned pop each; the saga stays FAILED. The entry is
 // deleted on success and stays on failure, with the steps that ran popped.
 func TestSagaReplayCompensationStuck(t *testing.T) {
-	t.Run("dead-letters.replay-compensation-stuck", func(t *testing.T) {
+	// dead-letters.replay-compensation-stuck is named by Step 8.8's test of
+	// Replay(id), which also records the failed replay's new error.
+	t.Run("runs the steps left", func(t *testing.T) {
 		r := newSagaRig[orderState](t, timedOrderSaga{})
 		s, _ := newTimeoutScheduler(t, r)
 		r.runTo(itemsReserved{}, cardCharged{Amount: 50})
@@ -475,6 +477,64 @@ func TestSagaTimeoutCompensationWindowSetting(t *testing.T) {
 	}
 	if _, err := tarodomain.NewSagaDefinition[orderState](windowSaga{}); !hasCode(err, tarodomain.CodeInvalidConfiguration) {
 		t.Errorf("zero window: %v", err)
+	}
+	noUnits := handlerWith(t, r, func(c *tarodomain.SagaEventHandlerConfig) { c.NewUnit = nil })
+	if _, err := tarodomain.NewSagaTimeoutScheduler(noUnits, sagaTimeout); !hasCode(err, tarodomain.CodeInvalidConfiguration) {
+		t.Errorf("a handler without units of work: %v", err)
+	}
+}
+
+// handlerWith returns a handler of the rig's saga on the rig's stores, with
+// change applied to its config.
+func handlerWith[S any](t *testing.T, r *sagaRig[S], change func(*tarodomain.SagaEventHandlerConfig)) *tarodomain.SagaEventHandler[S] {
+	t.Helper()
+	cfg := tarodomain.SagaEventHandlerConfig{
+		Sagas: r.sagas, Processed: r.processed, DeadLetters: r.deadLetters,
+		Dispatch: r.dispatch, NewUnit: r.provider.CreateUnitOfWork, Checker: r.checker,
+	}
+	change(&cfg)
+	h, err := tarodomain.NewSagaEventHandler(r.def, cfg)
+	must(t, err)
+	return h
+}
+
+// failingLetters is a dead letter store whose writes fail.
+type failingLetters struct{ tarodomain.DeadLetterStore }
+
+func (failingLetters) Write(context.Context, tarodomain.DeadLetterInput) (int64, error) {
+	return 0, tarodomain.NewInfrastructureError("DOWN", "the dead letter store is down")
+}
+
+// Giving up is one unit of work: a dead letter write that fails rolls the
+// fail back, and with no unit to be had nothing is written.
+func TestSagaTimeoutGiveUpIsOneWrite(t *testing.T) {
+	for name, change := range map[string]func(*tarodomain.SagaEventHandlerConfig){
+		"dead letter fails": func(c *tarodomain.SagaEventHandlerConfig) {
+			c.DeadLetters = failingLetters{c.DeadLetters}
+		},
+		"no unit": func(c *tarodomain.SagaEventHandlerConfig) {
+			c.NewUnit = func() tarodomain.UnitOfWork { return nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSagaRig[orderState](t, timedOrderSaga{})
+			errs := &timeoutErrors{}
+			s, err := tarodomain.NewSagaTimeoutScheduler(handlerWith(t, r, change), sagaTimeout,
+				tarodomain.OnSagaTimeoutError(errs.hook))
+			must(t, err)
+			before := r.seed(tarodomain.SagaCompensating, "charge", []string{"release"}, orderState{})
+			r.clock.Advance(s.CompensationWindow())
+			runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
+			if rec := r.record(); rec.Status != tarodomain.SagaCompensating || rec.Version != before.Version {
+				t.Errorf("saga %s v%d", rec.Status, rec.Version)
+			}
+			if n := len(deadLetters(t, r)); n != 0 {
+				t.Errorf("%d dead letters", n)
+			}
+			if got := errs.take(); len(got) != 1 {
+				t.Errorf("reported %v", got)
+			}
+		})
 	}
 }
 
