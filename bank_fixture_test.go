@@ -22,6 +22,7 @@ type account struct {
 	tarodomain.AggregateRoot
 	id      tarodomain.AggregateID
 	opened  bool
+	closed  bool
 	balance int64
 }
 
@@ -35,7 +36,13 @@ func (a *account) Apply(e tarodomain.Event) error {
 		a.opened = true
 	case moneyDeposited:
 		a.balance += e.Amount
-	case statementRequested:
+	case statementRequested, withdrawalRejected, depositRejected:
+	case moneyWithdrawn:
+		a.balance -= e.Amount
+	case bankAccountClosed:
+		a.closed = true
+	case balanceAdjusted:
+		a.balance += e.Amount
 	default:
 		return tarodomain.MissingEventHandler(e)
 	}
@@ -84,6 +91,65 @@ type requestStatement struct {
 
 func (requestStatement) CommandName() string { return "RequestStatement" }
 
+type moneyWithdrawn struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+	Amount    int64                  `json:"amount"`
+}
+
+func (moneyWithdrawn) EventName() string { return "MoneyWithdrawn" }
+
+// withdrawalRejected is a withdrawal over the balance: the command succeeds
+// and records the refusal, so a saga can react to it.
+type withdrawalRejected struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+	Amount    int64                  `json:"amount"`
+}
+
+func (withdrawalRejected) EventName() string { return "WithdrawalRejected" }
+
+type bankAccountClosed struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+}
+
+func (bankAccountClosed) EventName() string { return "AccountClosed" }
+
+// depositRejected is a deposit to a closed account.
+type depositRejected struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+	Amount    int64                  `json:"amount"`
+}
+
+func (depositRejected) EventName() string { return "DepositRejected" }
+
+// balanceAdjusted is a correction, positive or negative: what compensations
+// use, so their events are none a saga routes.
+type balanceAdjusted struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+	Amount    int64                  `json:"amount"`
+}
+
+func (balanceAdjusted) EventName() string { return "BalanceAdjusted" }
+
+type withdrawMoney struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+	Amount    int64                  `json:"amount"`
+}
+
+func (withdrawMoney) CommandName() string { return "Withdraw" }
+
+type closeAccount struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+}
+
+func (closeAccount) CommandName() string { return "CloseAccount" }
+
+type adjustBalance struct {
+	AccountID tarodomain.AggregateID `json:"accountId"`
+	Amount    int64                  `json:"amount"`
+}
+
+func (adjustBalance) CommandName() string { return "AdjustBalance" }
+
 // unknownCommand has no handler.
 type unknownCommand struct{}
 
@@ -125,6 +191,9 @@ type bank struct {
 	// conflictProjection is how many times the projection answers
 	// AccountOpened with a conflict after it has written its mark.
 	conflictProjection int
+
+	// transfers is the TransferSaga's part of the harness.
+	transfers transferHarness
 }
 
 func newBank(t *testing.T) *bank {
@@ -142,6 +211,13 @@ func newBank(t *testing.T) *bank {
 	must(t, tarodomain.RegisterEvent[accountOpened](registry))
 	must(t, tarodomain.RegisterEvent[moneyDeposited](registry))
 	must(t, tarodomain.RegisterEvent[statementRequested](registry))
+	for _, register := range []func(*tarodomain.EventRegistry) error{
+		tarodomain.RegisterEvent[moneyWithdrawn], tarodomain.RegisterEvent[withdrawalRejected],
+		tarodomain.RegisterEvent[bankAccountClosed], tarodomain.RegisterEvent[depositRejected],
+		tarodomain.RegisterEvent[balanceAdjusted],
+	} {
+		must(t, register(registry))
+	}
 	adapter, err := p.CreateEventStoreAdapter()
 	must(t, err)
 	b.events = tarodomain.NewEventStore(adapter, registry)
@@ -175,6 +251,24 @@ func newBank(t *testing.T) *bank {
 			return b.change(ctx, c, m.Command.AccountID, statementRequested{AccountID: m.Command.AccountID})
 		})
 	}, tarodomain.CommandConsistency(tarodomain.ConsistencyEventual)))
+	must(t, tarodomain.RegisterCommand(commands, func(c tarodomain.CommandContext) tarodomain.CommandHandler[withdrawMoney] {
+		return tarodomain.CommandHandlerFunc[withdrawMoney](func(ctx context.Context, m tarodomain.CommandMessage[withdrawMoney]) error {
+			return b.withdraw(ctx, c, m.Command)
+		})
+	}))
+	must(t, tarodomain.RegisterCommand(commands, func(c tarodomain.CommandContext) tarodomain.CommandHandler[closeAccount] {
+		return tarodomain.CommandHandlerFunc[closeAccount](func(ctx context.Context, m tarodomain.CommandMessage[closeAccount]) error {
+			b.ran("CloseAccount")
+			return b.change(ctx, c, m.Command.AccountID, bankAccountClosed(m.Command))
+		})
+	}))
+	must(t, tarodomain.RegisterCommand(commands, func(c tarodomain.CommandContext) tarodomain.CommandHandler[adjustBalance] {
+		return tarodomain.CommandHandlerFunc[adjustBalance](func(ctx context.Context, m tarodomain.CommandMessage[adjustBalance]) error {
+			b.ran("AdjustBalance")
+			return b.change(ctx, c, m.Command.AccountID, balanceAdjusted(m.Command))
+		})
+	}))
+	b.registerTransfers(t, registry, repos, commands)
 
 	checker := tarodomain.NewConcurrencyChecker(b.sleeper, tarodomain.ConcurrencyRandom(halfRandom{}))
 	pipeline := func(mode tarodomain.ConsistencyMode, bus tarodomain.EventBus) *tarodomain.CommandPipeline {
@@ -201,6 +295,7 @@ func newBank(t *testing.T) *bank {
 	// The saga first, so a projection failure on the same event comes after
 	// the saga's nested command.
 	must(t, b.strongBus.Subscribe(handlerFunc{"OpeningBonus", b.openingBonus}))
+	b.wireTransfers(t, checker)
 	must(t, b.strongBus.Subscribe(handlerFunc{"Projection", b.project}))
 	return b
 }
@@ -269,7 +364,36 @@ func (b *bank) deposit(ctx context.Context, c tarodomain.CommandContext, cmd dep
 			return err
 		}
 	}
-	if err := tarodomain.Raise(ctx, a, moneyDeposited(cmd)); err != nil {
+	var e tarodomain.Event = moneyDeposited(cmd)
+	if a.closed {
+		e = depositRejected(cmd)
+	}
+	if err := tarodomain.Raise(ctx, a, e); err != nil {
+		return err
+	}
+	return repo.Save(ctx, a)
+}
+
+// withdraw takes money out, or records a rejection when the balance is
+// short.
+func (b *bank) withdraw(ctx context.Context, c tarodomain.CommandContext, cmd withdrawMoney) error {
+	b.ran("Withdraw")
+	if cmd.Amount <= 0 {
+		return tarodomain.NewDomainError("INVALID_AMOUNT", "a withdrawal must be positive")
+	}
+	repo, err := tarodomain.RepositoryFor[*account](c)
+	if err != nil {
+		return err
+	}
+	a, err := repo.Load(ctx, cmd.AccountID)
+	if err != nil {
+		return err
+	}
+	var e tarodomain.Event = moneyWithdrawn(cmd)
+	if a.balance < cmd.Amount {
+		e = withdrawalRejected(cmd)
+	}
+	if err := tarodomain.Raise(ctx, a, e); err != nil {
 		return err
 	}
 	return repo.Save(ctx, a)

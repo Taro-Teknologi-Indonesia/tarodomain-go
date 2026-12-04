@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1–7.4 are complete). Next, Step 7.5. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1–7.5 are complete). Next, Step 8.1. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -8,7 +8,7 @@ Status: Phases 0–6 are done (Phase 0's follow-up is the first green CI run; St
 - Work one step at a time. Each step should create or edit **1–5 files, tests included**. If a step needs more files, split it here first, then write the code.
 - Tick a step's boxes as each item lands, and update the status line above when a phase finishes.
 - A test that needs the local provider goes in the external test package (`package tarodomain_test`), because `local` imports the core (see Risks: import cycles). Other unit tests may sit in `package tarodomain`.
-- Every command in this plan runs inside the dev container: `./dev <command>`, or a shell from `./dev`. Nothing is installed on the host (Decisions).
+- Every command in this plan runs inside the dev container. Use the Makefile (`make check`, `make test [RUN=…] [PKG=…]`, `make build`, `make vet`, `make fmt`, `make shell`), which runs itself there through `./dev` from the host; call `./dev <command>` directly only for something no target covers. Nothing is installed on the host (Decisions).
 - If the code has to depart from the spec, add a row to [Go design decisions](#go-design-decisions) in the same step.
 
 ### Definition of done (every step)
@@ -530,13 +530,13 @@ Files: `saga_event_handler.go`
 - Behaviour tests come with Step 7.5
 
 #### Step 7.5: Projection and saga tests
-Files: `bank_fixture_test.go`, `transfer_fixture_test.go`, `projection_integration_test.go`, `saga_test.go`
-- [ ] Fixtures: the bank gains `Withdraw` (raising `WithdrawalRejected` when funds are short); `transfer_fixture_test.go` has the `MoneyTransfer` aggregate and `TransferSaga`; the harness wires the saga on the strong bus, delivers queued events to it in eventual mode, and has a crash switch that fails a saga dispatch after its commands commit
-- [ ] Projections: a redelivered event is skipped, an unknown event is marked, a failing handler is not marked, shards split deterministically
-- [ ] TransferSaga end to end in both modes: happy path; one- and two-step compensation in reverse order; a rejected first step; a redelivered event whose commands are skipped as duplicates; a crash between the withdrawal commit and the saga save moves the money only once; a strong-mode rollback of the whole saga
-- [ ] Every invalid transition of §13.2 through the handler
-- [ ] Replay `replay.p1-two-events-one-saga` and `replay.p2-step-runs-twice` in both consistency modes (P1, P2).
-- [ ] Mutation: without the mailbox, saga tests fail
+Files (also edited: `tarotest/cases.go`, which takes the step's cases, and `replay.p1` and `replay.p2` from Step 8.7, out of the pending list): `bank_fixture_test.go`, `transfer_fixture_test.go`, `projection_integration_test.go`, `saga_test.go`
+- [x] Fixtures: the bank gains `Withdraw` (raising `WithdrawalRejected` when funds are short), `CloseAccount` (a deposit to a closed account raises `DepositRejected`) and `AdjustBalance`, which compensations use; `transfer_fixture_test.go` has the `MoneyTransfer` aggregate and `TransferSaga` (debit, credit, confirm; a flagged transfer is rejected at confirm); the harness wires the saga on the strong bus, delivers queued events to it in eventual mode, and has a crash switch that fails a saga dispatch after its commands commit
+- [x] Projections: a redelivered event is skipped, an unknown event is marked, a failing handler is not marked, shards split deterministically
+- [x] TransferSaga end to end in both modes: happy path; one- and two-step compensation in reverse order; a rejected first step; a redelivered event is skipped; a crash between the withdrawal commit and the saga save moves the money only once; a strong-mode rollback of the whole saga
+- [x] Every transition of §13.2 through the handler (`saga.state-machine`), and the other saga cases on a rig: one `SagaEventHandler` on the local provider's stores behind spies, with a manual clock and a dispatch that only records
+- [x] Replay `replay.p1-two-events-one-saga` and `replay.p2-crash-after-dispatch` in both consistency modes (P1, P2). In strong mode the P2 crash rolls back the starting event too, so the rerun's commands are new, and the money still moves once
+- [x] Mutation: without the mailbox, the strong-mode TransferSaga tests fail
 
 ### Phase 8: Catch-up and operations (§18–21, §28.3)
 

@@ -237,15 +237,6 @@ func CheckCases(list CaseList, tested map[string][]string, offers []string, pend
 // adds a case's test takes the case out of here; [RunAll] fails while a case
 // is both tested and listed here.
 var pendingSteps = map[string][]string{
-	"7.5": {
-		"envelope.saga-command-envelope",
-		"saga.starts-with-version-1", "saga.no-start-skips", "saga.state-machine", "saga.early-event-retryable",
-		"saga.early-event-window", "saga.save-and-mark-one-write", "saga.mark-rejected-is-repeat", "saga.conflict-reloads",
-		"saga.ends-in-the-save", "saga.compensation-one-entry-per-save", "saga.compensation-resumes",
-		"saga.empty-stack-fails", "saga.unknown-compensation-invalid", "saga.factory-gets-state-at-pop",
-		"saga.late-step-held", "saga.late-step-undone", "saga.strong-saves-before-dispatch",
-		"saga.strong-early-fails-command",
-	},
 	"8.1": {
 		"catch-up.reads-by-position", "catch-up.advance-forward-only", "catch-up.retryable-stops",
 		"catch-up.non-retryable-skips",
@@ -255,7 +246,7 @@ var pendingSteps = map[string][]string{
 		"catch-up.moves-past-dead-lettered-early", "saga.rebuild-dispatches-nothing",
 		"timeout.claims-first", "timeout.claim-conflict-dropped", "timeout.throw-leaves-saga",
 		"timeout.no-handler-versioned-fail", "timeout.event-fields",
-		"replay.p1-two-events-one-saga", "replay.p2-crash-after-dispatch", "replay.p4-commit-out-of-id-order",
+		"replay.p4-commit-out-of-id-order",
 		"replay.p7-compensate-loaded-saga", "replay.p8-resumed-compensation", "replay.p9-failure-overtakes-save",
 		"replay.p10-crash-between-save-and-mark", "replay.p11-timeout-after-complete",
 		"replay.p12-late-event-during-claim", "replay.p13-late-event-while-compensating",
