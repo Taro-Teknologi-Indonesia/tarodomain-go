@@ -2,7 +2,9 @@ package tarodomain_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,23 +196,11 @@ func TestSagaTimeoutWithoutRoute(t *testing.T) {
 	}
 }
 
-// stuckLetters returns the rig's dead letters, checking each is a
-// SAGA_COMPENSATION_STUCK for the saga.
-func stuckLetters[S any](t *testing.T, r *sagaRig[S]) []tarodomain.DeadLetterEntry {
-	t.Helper()
-	got, err := r.deadLetters.List(context.Background(), r.def.SagaType(), 0)
-	must(t, err)
-	for _, d := range got {
-		if d.ErrorCode != string(tarodomain.CodeSagaCompensationStuck) || d.CorrelationID != r.sagaID ||
-			d.EventType != tarodomain.SagaTimeoutEventName {
-			t.Errorf("dead letter %+v", d.DeadLetterInput)
-		}
-	}
-	return got
-}
-
-// checkStuck checks the saga was given up on with the steps left undone.
-func checkStuck[S any](t *testing.T, r *sagaRig[S], left []string) {
+// checkStuck checks the saga was given up on (P20): FAILED with reason
+// compensation-stuck, the steps left undone kept on its stack, and one
+// SAGA_COMPENSATION_STUCK dead letter under the SagaTimeout eventID that
+// names them and carries the error with code. It returns the dead letter.
+func checkStuck[S any](t *testing.T, r *sagaRig[S], left []string, eventID tarodomain.UUID, code tarodomain.ErrorCode) tarodomain.DeadLetterEntry {
 	t.Helper()
 	rec := r.record()
 	if rec.Status != tarodomain.SagaFailed || rec.FailureReason != tarodomain.SagaCompensationStuckReason ||
@@ -218,57 +208,238 @@ func checkStuck[S any](t *testing.T, r *sagaRig[S], left []string) {
 		t.Errorf("saga %s %q %v, want FAILED %q %v", rec.Status, rec.FailureReason, rec.Compensations,
 			tarodomain.SagaCompensationStuckReason, left)
 	}
-	if n := len(stuckLetters(t, r)); n != 1 {
-		t.Errorf("%d dead letters, want 1", n)
+	letters := deadLetters(t, r)
+	if len(letters) != 1 {
+		t.Fatalf("%d dead letters, want 1", len(letters))
+	}
+	d := letters[0]
+	var stuck tarodomain.SagaCompensationStuck
+	must(t, json.Unmarshal(d.EventData, &stuck))
+	if d.HandlerName != r.def.SagaType() || d.EventType != tarodomain.SagaTimeoutEventName || d.EventID != eventID ||
+		d.CorrelationID != r.sagaID || d.ErrorCode != string(tarodomain.CodeSagaCompensationStuck) ||
+		!strings.Contains(d.ErrorMessage, string(code)) {
+		t.Errorf("dead letter %+v", d.DeadLetterInput)
+	}
+	if stuck.SagaType != r.def.SagaType() || stuck.SagaID != r.sagaID || !slices.Equal(stuck.Steps, left) {
+		t.Errorf("payload %+v", stuck)
+	}
+	return d
+}
+
+func deadLetters[S any](t *testing.T, r *sagaRig[S]) []tarodomain.DeadLetterEntry {
+	t.Helper()
+	got, err := r.deadLetters.List(context.Background(), r.def.SagaType(), 0)
+	must(t, err)
+	return got
+}
+
+// timeoutID is the ID of the SagaTimeout a run makes for the saga as rec.
+func timeoutID[S any](r *sagaRig[S], rec tarodomain.SagaRecord) tarodomain.UUID {
+	return tarodomain.SagaTimeoutEventID(r.def.SagaType(), r.sagaID, rec.UpdatedAt)
+}
+
+// refuse makes the dispatch of the named command fail with a non-retryable
+// error.
+func refuse[S any](r *sagaRig[S], do string) {
+	r.onDispatch = func(_ context.Context, c tarodomain.AnyCommand) error {
+		if doOf(c) == do {
+			return tarodomain.NewDomainError("REFUSED", do+" refused")
+		}
+		return nil
 	}
 }
 
-// A timed-out COMPENSATING saga resumes within its window (P20): its stack
-// pops on, without a claim and without running the SagaTimeout route again.
-func TestSagaTimeoutResumesCompensation(t *testing.T) {
-	r := newSagaRig[orderState](t, timedOrderSaga{})
-	s, _ := newTimeoutScheduler(t, r)
-	r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
-	r.log.take()
-	r.clock.Advance(2 * sagaTimeout)
-	runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Handled: 1})
-	want := []string{"dispatch refund", "save COMPENSATING [release]", "dispatch release", "save FAILED []"}
-	if got := r.log.take(); !slices.Equal(got, want) {
-		t.Errorf("ops\n got %q\nwant %q", got, want)
-	}
-	if len(stuckLetters(t, r)) != 0 {
-		t.Error("a resumed saga was dead-lettered")
-	}
+func TestSagaTimeoutCompensating(t *testing.T) {
+	// Within its window, a timed-out COMPENSATING saga gets a SagaTimeout and
+	// its stack pops on, without a claim and without the SagaTimeout route
+	// running again (design table).
+	t.Run("timeout.resumes-compensating", func(t *testing.T) {
+		r := newSagaRig[orderState](t, timedOrderSaga{})
+		s, _ := newTimeoutScheduler(t, r)
+		r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
+		r.log.take()
+		r.clock.Advance(2 * sagaTimeout)
+		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Handled: 1})
+		want := []string{"dispatch refund", "save COMPENSATING [release]", "dispatch release", "save FAILED []"}
+		if got := r.log.take(); !slices.Equal(got, want) {
+			t.Errorf("ops\n got %q\nwant %q", got, want)
+		}
+		if len(deadLetters(t, r)) != 0 {
+			t.Error("a resumed saga was dead-lettered")
+		}
+	})
+
+	// A retryable error leaves the saga without a write, so its window keeps
+	// running; past it the run gives up without calling the handler.
+	t.Run("timeout.gives-up-past-window", func(t *testing.T) {
+		r := newSagaRig[orderState](t, timedOrderSaga{})
+		s, errs := newTimeoutScheduler(t, r)
+		r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
+		before := r.record()
+		r.onDispatch = func(context.Context, tarodomain.AnyCommand) error {
+			return tarodomain.NewInfrastructureError("DOWN", "the payment service is down")
+		}
+		r.clock.Advance(2 * sagaTimeout)
+		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
+		if rec := r.record(); rec.Version != before.Version || !rec.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Errorf("a retryable error wrote the saga: v%d at %s", rec.Version, rec.UpdatedAt)
+		}
+		if len(errs.take()) != 1 {
+			t.Error("the error isn't reported")
+		}
+		r.sentDo()
+
+		r.clock.Set(before.UpdatedAt.Add(s.CompensationWindow()))
+		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
+		checkStuck(t, r, []string{"release", "refund"}, timeoutID(r, before), tarodomain.CodeSagaCompensationStuck)
+		if got := r.sentDo(); len(got) != 0 {
+			t.Errorf("a saga past its window dispatched %v", got)
+		}
+	})
+
+	// A non-retryable error gives up at once, before the claim or after it.
+	// After it, the reloaded version is the claim's, not the query's.
+	t.Run("timeout.gives-up-on-fatal-error", func(t *testing.T) {
+		t.Run("from the route", func(t *testing.T) {
+			r := newSagaRig[orderState](t, timedOrderSaga{err: tarodomain.NewDomainError("NOPE", "refused")})
+			s, errs := newTimeoutScheduler(t, r)
+			r.runTo(itemsReserved{})
+			before := r.record()
+			r.clock.Advance(2 * sagaTimeout)
+			runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
+			if len(errs.take()) != 1 {
+				t.Error("the error isn't reported")
+			}
+			checkStuck(t, r, []string{"release"}, timeoutID(r, before), "NOPE")
+			if got := r.sentDo(); len(got) != 0 {
+				t.Errorf("dispatched %v", got)
+			}
+		})
+		t.Run("after the claim", func(t *testing.T) {
+			r := newSagaRig[orderState](t, timedOrderSaga{})
+			s, errs := newTimeoutScheduler(t, r)
+			r.runTo(itemsReserved{}, cardCharged{Amount: 50})
+			before := r.record()
+			refuse(r, "refund")
+			r.clock.Advance(2 * sagaTimeout)
+			runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
+			if got := errs.take(); len(got) != 1 || !hasCode(got[0], "REFUSED") {
+				t.Errorf("reported %v", got)
+			}
+			checkStuck(t, r, []string{"release", "refund"}, timeoutID(r, before), "REFUSED")
+			if got := r.sentDo(); !slices.Equal(got, []string{"notify", "refund"}) {
+				t.Errorf("dispatched %v", got)
+			}
+		})
+	})
+
+	// Giving up reloads the saga: one that has ended, and one whose versioned
+	// fail conflicts, are left as they are, with no dead letter.
+	t.Run("timeout.give-up-leaves-moved-saga", func(t *testing.T) {
+		for name, change := range map[string]func(*tarodomain.SagaRecord){
+			"ended":    func(rec *tarodomain.SagaRecord) { rec.Status = tarodomain.SagaFailed },
+			"conflict": func(rec *tarodomain.SagaRecord) { rec.Version++ },
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newSagaRig[orderState](t, timedOrderSaga{})
+				s, _ := newTimeoutScheduler(t, r)
+				before := r.seed(tarodomain.SagaCompensating, "charge", []string{"release"}, orderState{})
+				reloaded := before
+				change(&reloaded)
+				r.sagas.stale = &reloaded
+				r.clock.Advance(s.CompensationWindow())
+				got, err := s.Run(r.ctx())
+				must(t, err)
+				if got.Stuck != 0 || got.Failed != 0 {
+					t.Errorf("run %+v", got)
+				}
+				if rec := r.record(); rec.Status != tarodomain.SagaCompensating || rec.Version != before.Version {
+					t.Errorf("saga %s v%d", rec.Status, rec.Version)
+				}
+				if n := len(deadLetters(t, r)); n != 0 {
+					t.Errorf("%d dead letters", n)
+				}
+			})
+		}
+	})
+
+	// A saga type with no SagaTimeout route fails a compensating saga too
+	// (§19.1 step 2.4).
+	t.Run("without a route", func(t *testing.T) {
+		r := newSagaRig[orderState](t, orderSaga{})
+		s, _ := newTimeoutScheduler(t, r)
+		r.seed(tarodomain.SagaCompensating, "charge", []string{"release"}, orderState{})
+		r.clock.Advance(2 * sagaTimeout)
+		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1})
+		if rec := r.record(); rec.Status != tarodomain.SagaFailed || rec.FailureReason != tarodomain.SagaTimeoutFailureReason {
+			t.Errorf("saga %s %q", rec.Status, rec.FailureReason)
+		}
+	})
 }
 
-// A retryable error leaves a compensating saga for the next run, without a
-// write, so its window keeps running; past it the run gives up (P20).
-func TestSagaTimeoutCompensationWindow(t *testing.T) {
-	r := newSagaRig[orderState](t, timedOrderSaga{})
-	s, errs := newTimeoutScheduler(t, r)
-	r.seed(tarodomain.SagaCompensating, "charge", []string{"release", "refund"}, orderState{Amount: 50, Charged: 50})
-	before := r.record()
-	r.onDispatch = func(context.Context, tarodomain.AnyCommand) error {
-		return tarodomain.NewInfrastructureError("DOWN", "the payment service is down")
-	}
-	r.clock.Advance(2 * sagaTimeout)
-	runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
-	if rec := r.record(); rec.Version != before.Version || !rec.UpdatedAt.Equal(before.UpdatedAt) {
-		t.Errorf("a retryable error wrote the saga: v%d at %s", rec.Version, rec.UpdatedAt)
-	}
-	if len(errs.take()) != 1 {
-		t.Error("the error isn't reported")
-	}
-	r.sentDo()
+// Replaying a SAGA_COMPENSATION_STUCK dead letter runs the steps left,
+// newest first, a versioned pop each; the saga stays FAILED. The entry is
+// deleted on success and stays on failure, with the steps that ran popped.
+func TestSagaReplayCompensationStuck(t *testing.T) {
+	t.Run("dead-letters.replay-compensation-stuck", func(t *testing.T) {
+		r := newSagaRig[orderState](t, timedOrderSaga{})
+		s, _ := newTimeoutScheduler(t, r)
+		r.runTo(itemsReserved{}, cardCharged{Amount: 50})
+		refuse(r, "refund")
+		r.clock.Advance(2 * sagaTimeout)
+		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
+		refundID := r.takeSent()[1].Envelope().ID
+		entry := deadLetters(t, r)[0]
 
-	r.clock.Set(before.UpdatedAt.Add(s.CompensationWindow()))
-	runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
-	checkStuck(t, r, []string{"release", "refund"})
-	if got := r.sentDo(); len(got) != 0 {
-		t.Errorf("a saga past its window dispatched %v", got)
-	}
+		// The refund goes through now, the release doesn't.
+		refuse(r, "release")
+		r.log.take()
+		if err := r.handler.ReplayCompensationStuck(r.ctx(), entry); !hasCode(err, "REFUSED") {
+			t.Fatalf("replay: %v", err)
+		}
+		sent := r.takeSent()
+		if len(sent) != 2 || doOf(sent[0]) != "refund" || sent[0].Envelope().ID != refundID {
+			t.Errorf("the refund wasn't resent under its ID: %v", sent)
+		}
+		if rec := r.record(); rec.Status != tarodomain.SagaFailed || !slices.Equal(rec.Compensations, []string{"release"}) {
+			t.Errorf("saga %s %v", rec.Status, rec.Compensations)
+		}
+		if len(deadLetters(t, r)) != 1 {
+			t.Error("a failed replay deleted the entry")
+		}
+
+		r.onDispatch = nil
+		must(t, r.handler.ReplayCompensationStuck(r.ctx(), entry))
+		if got := r.sentDo(); !slices.Equal(got, []string{"release"}) {
+			t.Errorf("dispatched %v", got)
+		}
+		rec := r.record()
+		if rec.Status != tarodomain.SagaFailed || len(rec.Compensations) != 0 ||
+			rec.FailureReason != tarodomain.SagaCompensationStuckReason {
+			t.Errorf("saga %s %v %q", rec.Status, rec.Compensations, rec.FailureReason)
+		}
+		if len(deadLetters(t, r)) != 0 {
+			t.Error("a replayed entry wasn't deleted")
+		}
+		want := []string{"dispatch refund", "save FAILED [release]", "dispatch release", "dispatch release", "save FAILED []"}
+		if got := r.log.take(); !slices.Equal(got, want) {
+			t.Errorf("ops\n got %q\nwant %q", got, want)
+		}
+	})
+	t.Run("other entry", func(t *testing.T) {
+		r := newSagaRig[orderState](t, timedOrderSaga{})
+		other := tarodomain.DeadLetterEntry{DeadLetterInput: tarodomain.DeadLetterInput{
+			HandlerName: r.def.SagaType(), ErrorCode: string(tarodomain.CodeSagaEventEarly),
+		}}
+		if err := r.handler.ReplayCompensationStuck(r.ctx(), other); !hasCode(err, tarodomain.CodeInvalidConfiguration) {
+			t.Errorf("got %v", err)
+		}
+	})
 }
 
+// The compensation window: the saga type's, else the longer of 24 hours and
+// twice the timeout; one no longer than the timeout is refused. The build's
+// check of saga.compensation-window comes with Step 9.2.
 func TestSagaTimeoutCompensationWindowSetting(t *testing.T) {
 	r := newSagaRig[orderState](t, timedOrderSaga{})
 	for timeout, want := range map[time.Duration]time.Duration{
@@ -281,10 +452,13 @@ func TestSagaTimeoutCompensationWindowSetting(t *testing.T) {
 		}
 	}
 	set := newSagaRig[orderState](t, windowSaga{window: time.Hour})
-	s, err := tarodomain.NewSagaTimeoutScheduler(set.handler, 20*time.Hour)
+	s, err := tarodomain.NewSagaTimeoutScheduler(set.handler, 30*time.Minute)
 	must(t, err)
 	if s.CompensationWindow() != time.Hour || set.def.CompensationWindow() != time.Hour {
 		t.Errorf("window %s", s.CompensationWindow())
+	}
+	if _, err := tarodomain.NewSagaTimeoutScheduler(set.handler, time.Hour); !hasCode(err, tarodomain.CodeInvalidConfiguration) {
+		t.Errorf("a window as long as the timeout: %v", err)
 	}
 	if _, err := tarodomain.NewSagaDefinition[orderState](windowSaga{}); !hasCode(err, tarodomain.CodeInvalidConfiguration) {
 		t.Errorf("zero window: %v", err)
@@ -299,21 +473,6 @@ func (windowSaga) SagaType() string { return "WindowOrder" }
 func (w windowSaga) Routes(r *tarodomain.SagaRoutes[orderState]) {
 	timedOrderSaga{}.Routes(r)
 	r.CompensationWindow(w.window)
-}
-
-// Giving up reloads the saga; one that ended meanwhile is dropped.
-func TestSagaTimeoutGiveUpAfterEnd(t *testing.T) {
-	r := newSagaRig[orderState](t, timedOrderSaga{})
-	s, _ := newTimeoutScheduler(t, r)
-	r.seed(tarodomain.SagaCompensating, "charge", []string{"release"}, orderState{})
-	ended := r.record()
-	ended.Status = tarodomain.SagaFailed
-	r.sagas.stale = &ended
-	r.clock.Advance(s.CompensationWindow())
-	runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Dropped: 1})
-	if rec := r.record(); rec.Status != tarodomain.SagaCompensating || len(stuckLetters(t, r)) != 0 {
-		t.Errorf("saga %s, or dead-lettered", rec.Status)
-	}
 }
 
 // timeout.claim-conflict-dropped: a saga written after the query conflicts
@@ -341,58 +500,21 @@ func TestSagaTimeoutClaimConflict(t *testing.T) {
 }
 
 // timeout.throw-leaves-saga: a retryable handler error leaves the saga for
-// the next run, which makes the same event; a non-retryable one fails it.
-func TestSagaTimeoutHandlerErrors(t *testing.T) {
-	t.Run("retryable", func(t *testing.T) {
-		r := newSagaRig[orderState](t, timedOrderSaga{err: tarodomain.NewInfrastructureError("DOWN", "the handler is down")})
-		s, errs := newTimeoutScheduler(t, r)
-		r.runTo(itemsReserved{})
-		before := r.record()
-		r.clock.Advance(2 * sagaTimeout)
-		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
-		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
-		if len(errs.take()) != 2 {
-			t.Error("each run reports the error")
-		}
-		if rec := r.record(); rec.Status != tarodomain.SagaRunning || rec.Version != before.Version {
-			t.Errorf("saga %s v%d", rec.Status, rec.Version)
-		}
-	})
-	t.Run("non-retryable", func(t *testing.T) {
-		r := newSagaRig[orderState](t, timedOrderSaga{err: tarodomain.NewDomainError("NOPE", "refused")})
-		s, errs := newTimeoutScheduler(t, r)
-		r.runTo(itemsReserved{})
-		r.clock.Advance(2 * sagaTimeout)
-		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
-		if len(errs.take()) != 1 {
-			t.Error("the error isn't reported")
-		}
-		checkStuck(t, r, []string{"release"})
-		if got := r.sentDo(); len(got) != 0 {
-			t.Errorf("dispatched %v", got)
-		}
-	})
-	t.Run("non-retryable after the claim", func(t *testing.T) {
-		r := newSagaRig[orderState](t, timedOrderSaga{})
-		s, errs := newTimeoutScheduler(t, r)
-		r.runTo(itemsReserved{}, cardCharged{Amount: 50})
-		r.onDispatch = func(_ context.Context, c tarodomain.AnyCommand) error {
-			if doOf(c) == "refund" {
-				return tarodomain.NewDomainError("REFUND_REFUSED", "refused")
-			}
-			return nil
-		}
-		r.clock.Advance(2 * sagaTimeout)
-		// The claim moved the version on; giving up reloads it.
-		runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, Failed: 1, Stuck: 1})
-		if got := errs.take(); len(got) != 1 || !hasCode(got[0], "REFUND_REFUSED") {
-			t.Errorf("reported %v", got)
-		}
-		checkStuck(t, r, []string{"release", "refund"})
-		if got := r.sentDo(); !slices.Equal(got, []string{"notify", "refund"}) {
-			t.Errorf("dispatched %v", got)
-		}
-	})
+// the next run, which makes the same event.
+func TestSagaTimeoutRetryableError(t *testing.T) {
+	r := newSagaRig[orderState](t, timedOrderSaga{err: tarodomain.NewInfrastructureError("DOWN", "the handler is down")})
+	s, errs := newTimeoutScheduler(t, r)
+	r.runTo(itemsReserved{})
+	before := r.record()
+	r.clock.Advance(2 * sagaTimeout)
+	runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
+	runTimeouts(t, r, s, tarodomain.TimeoutRun{Examined: 1, RetryLater: 1})
+	if len(errs.take()) != 2 {
+		t.Error("each run reports the error")
+	}
+	if rec := r.record(); rec.Status != tarodomain.SagaRunning || rec.Version != before.Version {
+		t.Errorf("saga %s v%d", rec.Status, rec.Version)
+	}
 }
 
 // A cancelled ctx stops the run before it touches a saga.

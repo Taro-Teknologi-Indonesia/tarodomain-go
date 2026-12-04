@@ -247,9 +247,9 @@ var pendingSteps = map[string][]string{
 		"replay.p12-late-event-during-claim", "replay.p13-late-event-while-compensating",
 		"replay.p14-late-event-after-failed", "replay.p15-nested-command-rolled-back", "replay.p16-nested-conflict",
 		"replay.p17-nested-mark-rolled-back", "replay.p18-strong-saga-next-step",
-		"replay.p19-early-event-never-unblocked",
+		"replay.p19-early-event-never-unblocked", "replay.p20-stuck-compensation",
 	},
-	"9.2": {"saga.steps-undeclared-fails-build"},
+	"9.2": {"saga.steps-undeclared-fails-build", "saga.compensation-window"},
 	"9.4": {"queue-consumer.retry-or-dead-letter"},
 	"9.5": {
 		"http.processed-answer", "http.duplicate-answer", "http.invalid-command-id", "http.health",

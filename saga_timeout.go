@@ -69,6 +69,17 @@ func NewSagaTimeoutEvent(rec SagaRecord) (DomainEvent, error) {
 	}, SagaTimeout{SagaType: rec.SagaType, SagaID: rec.SagaID, LastStep: rec.CurrentStep, SagaVersion: rec.Version})
 }
 
+// SagaCompensationStuck is the payload of a SAGA_COMPENSATION_STUCK dead
+// letter (§19.1, P20): the saga given up on and the compensation steps still
+// on its stack, oldest first. The saga keeps them too, in
+// SagaRecord.Compensations, and SagaEventHandler.ReplayCompensationStuck
+// runs them.
+type SagaCompensationStuck struct {
+	SagaType string   `json:"sagaType"`
+	SagaID   UUID     `json:"sagaId"`
+	Steps    []string `json:"steps"`
+}
+
 // TimeoutRun is what one SagaTimeoutScheduler run did.
 type TimeoutRun struct {
 	// Examined counts the timed-out sagas the query returned and the run
@@ -134,7 +145,9 @@ type SagaTimeoutScheduler[S any] struct {
 }
 
 // NewSagaTimeoutScheduler returns the scheduler of the handler's saga type.
-// A nil handler or a timeout that isn't positive is INVALID_CONFIGURATION.
+// A nil handler, a timeout that isn't positive, or a compensation window no
+// longer than the timeout is INVALID_CONFIGURATION (§13.1, §29.1): the
+// scheduler would give up on every compensating saga it found.
 func NewSagaTimeoutScheduler[S any](handler *SagaEventHandler[S], timeout time.Duration, opts ...SagaTimeoutOption) (*SagaTimeoutScheduler[S], error) {
 	if handler == nil {
 		return nil, NewError(CodeInvalidConfiguration, "saga timeout scheduler needs a saga event handler")
@@ -150,6 +163,12 @@ func NewSagaTimeoutScheduler[S any](handler *SagaEventHandler[S], timeout time.D
 	window := handler.def.compWindow
 	if window == 0 {
 		window = max(DefaultCompensationWindow, 2*timeout)
+	}
+	if window <= timeout {
+		return nil, NewError(CodeInvalidConfiguration,
+			fmt.Sprintf("saga %s has a compensation window of %s, no longer than its timeout of %s", handler.Name(), window, timeout)).
+			WithContext("sagaType", handler.Name()).WithContext("timeout", timeout.String()).
+			WithContext("compensationWindow", window.String())
 	}
 	return &SagaTimeoutScheduler[S]{
 		handler: handler, timeout: timeout, window: window, batchSize: cfg.batchSize, onError: cfg.onError,
@@ -180,11 +199,12 @@ func (s *SagaTimeoutScheduler[S]) CompensationWindow() time.Duration { return s.
 //     SagaTimeout (NewSagaTimeoutEvent) through its SagaEventHandler, which
 //     claims it COMPENSATING at that version before it dispatches anything,
 //     then compensates (P12).
-//   - A RUNNING saga without one is failed with SagaTimeoutFailureReason, a
-//     versioned write (P11).
-//   - A COMPENSATING saga last written less than the compensation window
-//     ago gets a SagaTimeout too, and the handler resumes its compensation
-//     (P20). Past the window the run gives up on it (below).
+//   - A COMPENSATING saga last written at least the compensation window
+//     ago is given up on (below), without calling the handler (P20). One
+//     inside the window gets a SagaTimeout too, if the route exists, and
+//     the handler resumes its compensation.
+//   - A saga whose type has no such route is failed with
+//     SagaTimeoutFailureReason, a versioned write (P11).
 //   - When the handling fails, the error goes to the error hook. A version
 //     conflict or an ended saga drops the saga: it moved on. Any other
 //     retryable error leaves it for the next run, which makes the same
@@ -193,8 +213,10 @@ func (s *SagaTimeoutScheduler[S]) CompensationWindow() time.Duration { return s.
 // Giving up reloads the saga, and if it is still active fails it with
 // SagaCompensationStuckReason at the reloaded version, keeping the steps it
 // didn't undo in its compensations, and writes a SAGA_COMPENSATION_STUCK
-// dead letter; the fail and the dead letter are one write when the handler
-// has units of work.
+// dead letter: the saga type as handler, the SagaTimeout's ID (the one sent,
+// or a new one when the handler wasn't called), the error, and a
+// SagaCompensationStuck payload. The fail and the dead letter are one write
+// when the handler has units of work, so a conflict writes neither.
 //
 // The returned error is for a run that couldn't go on: the query failed or
 // the ctx was cancelled. The result counts what the run did until then.
@@ -217,10 +239,11 @@ func (s *SagaTimeoutScheduler[S]) Run(ctx context.Context) (TimeoutRun, error) {
 		run.Examined++
 		switch {
 		case rec.Status == SagaCompensating && now.Sub(rec.UpdatedAt) >= s.window:
-			err = s.giveUp(ctx, &run, rec, NewError(CodeSagaCompensationStuck,
-				fmt.Sprintf("saga %s %s has been compensating for longer than its compensation window, %s",
-					rec.SagaType, rec.SagaID, s.window)))
-		case rec.Status == SagaRunning && !routed:
+			err = s.giveUp(ctx, &run, rec, SagaTimeoutEventID(rec.SagaType, rec.SagaID, rec.UpdatedAt),
+				NewError(CodeSagaCompensationStuck,
+					fmt.Sprintf("saga %s %s has been compensating for longer than its compensation window, %s",
+						rec.SagaType, rec.SagaID, s.window)))
+		case !routed:
 			err = s.fail(ctx, &run, rec)
 		default:
 			err = s.handle(ctx, &run, rec)
@@ -255,12 +278,13 @@ func (s *SagaTimeoutScheduler[S]) handle(ctx context.Context, run *TimeoutRun, r
 		run.RetryLater++
 		return nil
 	}
-	return s.giveUp(ctx, run, rec, err)
+	return s.giveUp(ctx, run, rec, event.Envelope().ID, err)
 }
 
-// giveUp fails a saga whose compensation is stuck and dead-letters it
-// (P20), after cause. It returns only a cancellation.
-func (s *SagaTimeoutScheduler[S]) giveUp(ctx context.Context, run *TimeoutRun, rec SagaRecord, cause error) error {
+// giveUp fails a saga whose compensation is stuck and dead-letters it under
+// the SagaTimeout eventID (P20), after cause. It returns only a
+// cancellation.
+func (s *SagaTimeoutScheduler[S]) giveUp(ctx context.Context, run *TimeoutRun, rec SagaRecord, eventID UUID, cause error) error {
 	h := s.handler
 	err := h.oneWrite(ctx, func(ctx context.Context) error {
 		cur, found, err := h.sagas.Load(ctx, rec.SagaType, rec.SagaID)
@@ -273,19 +297,13 @@ func (s *SagaTimeoutScheduler[S]) giveUp(ctx context.Context, run *TimeoutRun, r
 		if err := h.sagas.Fail(ctx, cur.SagaType, cur.SagaID, SagaCompensationStuckReason, cur.Version); err != nil {
 			return err
 		}
-		event, err := NewSagaTimeoutEvent(cur)
-		if err != nil {
-			return err
-		}
-		data, err := json.Marshal(event.Payload())
+		data, err := json.Marshal(SagaCompensationStuck{SagaType: cur.SagaType, SagaID: cur.SagaID, Steps: cur.Compensations})
 		if err != nil {
 			return err
 		}
 		_, err = h.deadLetters.Write(ctx, DeadLetterInput{
-			HandlerName: cur.SagaType, EventID: event.Envelope().ID, EventType: SagaTimeoutEventName, EventData: data,
-			CorrelationID: cur.SagaID, ErrorCode: string(CodeSagaCompensationStuck),
-			ErrorMessage: fmt.Sprintf("saga %s %s gave up compensating, with %v left undone: %v",
-				cur.SagaType, cur.SagaID, cur.Compensations, cause),
+			HandlerName: h.Name(), EventID: eventID, EventType: SagaTimeoutEventName, EventData: data,
+			CorrelationID: cur.SagaID, ErrorCode: string(CodeSagaCompensationStuck), ErrorMessage: cause.Error(),
 			Attempts: 1,
 		})
 		return err

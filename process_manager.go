@@ -620,6 +620,25 @@ func (s *SagaInstance[S]) PopCompensation(cause EventEnvelope) ([]AnyCommand, er
 	return out, nil
 }
 
+// popStuck pops the top entry of a FAILED saga's stack, as PopCompensation
+// does for a compensating one, and leaves the saga FAILED: the replay of a
+// SAGA_COMPENSATION_STUCK dead letter (§21.2, P20). An empty stack returns
+// no commands.
+func (s *SagaInstance[S]) popStuck(cause EventEnvelope) ([]AnyCommand, error) {
+	if s.status != SagaStateFailed {
+		return nil, NewError(CodeInvalidSagaTransition, "only a failed saga replays its stuck compensations").
+			WithContext("sagaType", s.def.sagaType).WithContext("sagaId", s.sagaID.String()).
+			WithContext("state", string(s.status))
+	}
+	if s.compensations.Len() == 0 {
+		return nil, nil
+	}
+	s.status = SagaStateCompensating
+	cmds, err := s.PopCompensation(cause)
+	s.status = SagaStateFailed
+	return cmds, err
+}
+
 // ToSaveInput returns the saga as a save input whose ExpectedVersion is the
 // version it was loaded at (P1). The state is S as JSON; the compensation
 // stack is stored apart, oldest first (§9.2). A saga not yet started can't

@@ -2,6 +2,7 @@ package tarodomain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -261,6 +262,62 @@ func (h *SagaEventHandler[S]) compensate(ctx context.Context, saga *SagaInstance
 		}
 	}
 	return nil
+}
+
+// ReplayCompensationStuck replays a SAGA_COMPENSATION_STUCK dead letter of
+// this saga type (§21.2, P20): it runs the compensation steps still on the
+// saga's stack, newest first, each dispatched and its pop saved with a
+// versioned save, outside a unit of work in that order and inside one the
+// other way round (P18). The saga stays FAILED. The commands keep the IDs of
+// their stack entries (P8), so a step dispatched before it got stuck is a
+// duplicate. When the stack is empty the entry is deleted. On an error the
+// entry stays, and the steps that ran are off the stack.
+//
+// An entry of another type or code is INVALID_CONFIGURATION; a missing saga
+// SAGA_NOT_STARTED; one that isn't FAILED INVALID_SAGA_TRANSITION.
+func (h *SagaEventHandler[S]) ReplayCompensationStuck(ctx context.Context, entry DeadLetterEntry) error {
+	if entry.HandlerName != h.Name() || entry.ErrorCode != string(CodeSagaCompensationStuck) {
+		return NewError(CodeInvalidConfiguration,
+			fmt.Sprintf("dead letter %d is a %s of %s, not a %s of %s", entry.ID, entry.ErrorCode, entry.HandlerName,
+				CodeSagaCompensationStuck, h.Name())).
+			WithContext("sagaType", h.Name()).WithContext("deadLetterId", entry.ID)
+	}
+	var stuck SagaCompensationStuck
+	if err := json.Unmarshal(entry.EventData, &stuck); err != nil {
+		return NewError(CodeSerializationError, "invalid SAGA_COMPENSATION_STUCK payload").
+			WithContext("deadLetterId", entry.ID).WithCause(err)
+	}
+	rec, found, err := h.sagas.Load(ctx, h.def.sagaType, stuck.SagaID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return NewError(CodeSagaNotStarted, "saga "+h.def.sagaType+" "+stuck.SagaID.String()+" doesn't exist").
+			WithContext("sagaType", h.def.sagaType).WithContext("sagaId", stuck.SagaID.String())
+	}
+	saga, err := h.def.Restore(rec)
+	if err != nil {
+		return err
+	}
+	_, inUnit := ActiveUnit(ctx)
+	cause := EventEnvelope{ID: entry.EventID, CorrelationID: stuck.SagaID, OccurredAt: Now(ctx)}
+	for len(saga.Compensations()) > 0 {
+		cmds, err := saga.popStuck(cause)
+		if err != nil {
+			return err
+		}
+		if err := h.step(ctx, cmds, inUnit, func(ctx context.Context) error {
+			return h.finish(ctx, saga, UUID{}, false)
+		}); err != nil {
+			return err
+		}
+	}
+	if saga.status != SagaStateFailed {
+		return NewError(CodeInvalidSagaTransition, "saga "+h.def.sagaType+" "+stuck.SagaID.String()+" isn't failed").
+			WithContext("sagaType", h.def.sagaType).WithContext("sagaId", stuck.SagaID.String()).
+			WithContext("state", string(saga.status))
+	}
+	return h.deadLetters.Delete(ctx, entry.ID)
 }
 
 // timeout handles a SagaTimeout (§13.3, §19.1). The saga must still be at
