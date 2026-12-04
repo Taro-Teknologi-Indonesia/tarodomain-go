@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4, 7.1–7.5, 8.1 and 8.2 are complete). Next, Step 8.3. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4, 7.1–7.5 and 8.1–8.3 are complete). Next, Step 8.4. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -558,10 +558,10 @@ Files: `backpressure.go`, `backpressure_test.go`
 
 #### Step 8.3: Retry policy and dead-letter writer
 Files: `retry_policy.go`, `dead_letter_writer.go`, `retry_policy_test.go`, `dead_letter_writer_test.go`
-- [ ] `RetryPolicy` (§21.3): 3 retries after 100 / 200 / 400 ms with ±10% jitter, only for retryable errors. `Run` also returns the attempt count
-- [ ] `DeadLetterWriter.ExecuteWithRetry` (§21.2) dead-letters after the last attempt, or at once for a non-retryable error, and returns the operation's error. If the dead-letter write also fails, it returns a `DEAD_LETTER` error with `originalError` in its context, so the caller doesn't ack
-- [ ] The cron dispatcher (Step 8.1) may now write through the writer; if it changes, `cron_dispatcher.go` is this step's fifth file
-- [ ] Tests: the delays, a non-retryable error returned at once, success after a transient failure, jitter bounds, cancellation is neither retried nor dead-lettered; the writer's entries, a failed write
+- [x] `RetryPolicy` (§21.3): 3 retries after 100 / 200 / 400 ms with ±10% jitter, only for retryable errors. `Run` also returns the attempt count. Options: `RetryLimit`, `RetryBackoff`, `RetryRandom`, `RetrySleeper` (default `TimerSleeper`) and `OnRetry`. Like `ConcurrencyChecker.WithRetry`, it runs the operation once inside an active unit of work (P16)
+- [x] `DeadLetterWriter.ExecuteWithRetry` (§21.2) dead-letters after the last attempt, or at once for a non-retryable error, and returns the operation's error. If the dead-letter write also fails, it returns a `DEAD_LETTER` error with `originalError` in its context, so the caller doesn't ack
+- [x] The cron dispatcher (Step 8.1) keeps its own dead-letter path: its write and the cursor move past the event commit together in one unit of work, which the writer doesn't do, so `cron_dispatcher.go` is unchanged
+- [x] Tests: the delays, a non-retryable error returned at once, success after a transient failure, jitter bounds, cancellation is neither retried nor dead-lettered; the writer's entries, a failed write. Mutations (cancellation dead-lettered; retrying inside a unit) each fail a test
 
 #### Step 8.4: Saga timeouts
 Files: `saga_timeout.go`, `saga_timeout_test.go`
