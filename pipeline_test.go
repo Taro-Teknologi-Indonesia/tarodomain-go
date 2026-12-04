@@ -335,9 +335,20 @@ func TestPipelineReplayP3(t *testing.T) {
 			if got := b.runsOf("Deposit"); got != 1 {
 				t.Errorf("handler ran %d times, want once", got)
 			}
-			// Stored but not sent: catch-up (Step 8.1) delivers it.
+			// Stored but not sent: one catch-up pass delivers it (§11.2, §18.3).
 			if sent, _ := b.eventualBus.sent(); len(sent) != 0 {
 				t.Errorf("sent %d events", len(sent))
+			}
+			dead, err := b.provider.CreateDeadLetterStore()
+			must(t, err)
+			cron, err := tarodomain.NewCronDispatcher(tarodomain.NewSubscriptionManager(b.events.Adapter()),
+				b.events.Registry(), dead)
+			must(t, err)
+			delivered := &recorder{name: "Delivery"}
+			must(t, cron.Register(delivered, tarodomain.StreamForAggregate("Account", id)))
+			must(t, func() error { _, err := cron.CatchUp(ctx, "Delivery"); return err }())
+			if got := delivered.ids(); len(got) != 2 || got[1] != again.Events[0].EventID {
+				t.Errorf("catch-up delivered %v, want the opening and then the deposit %v", got, again.Events[0].EventID)
 			}
 		})
 

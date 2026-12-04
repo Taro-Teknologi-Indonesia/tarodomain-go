@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4 and 7.1–7.5 are complete). Next, Step 8.1. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4, 7.1–7.5 and 8.1 are complete). Next, Step 8.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -480,7 +480,7 @@ Files (also edited: `tarotest/cases.go`, which takes the step's twelve cases out
 - [x] A forced conflict is retried and then succeeds, in both modes; giving up after 3 retries; a domain error isn't retried (`pipeline.retry-on-conflict`, `pipeline.no-retry-on-domain-error`)
 - [x] Strong mode: a failing projection rolls back the events, the projection's own write and the idempotency record, and the same command runs once the projection recovers (`pipeline.strong-all-or-nothing`)
 - [x] A duplicate command ID is a no-op in both modes (`pipeline.repeat-answers-duplicate`); a mark that loses the race rolls back and answers duplicate (`pipeline.mark-race-is-duplicate`). The local database runs one unit at a time, so the race is staged by hiding the second run's check, as if it checked before the first run committed
-- [x] Eventual mode: the append survives a failing bus, and the result still reports the stored events; nothing is sent inside the unit or for a rolled-back attempt (`pipeline.eventual-publish-after-commit`); a failed mark leaves no append (`pipeline.eventual-one-write`). `replay.p3-crash-between-append-and-mark` runs its three variants, a crash being a panic in the bus (after the commit) or in the mark (before it); the handler runs once. Its catch-up pass waits for Step 8.1
+- [x] Eventual mode: the append survives a failing bus, and the result still reports the stored events; nothing is sent inside the unit or for a rolled-back attempt (`pipeline.eventual-publish-after-commit`); a failed mark leaves no append (`pipeline.eventual-one-write`). `replay.p3-crash-between-append-and-mark` runs its three variants, a crash being a panic in the bus (after the commit) or in the mark (before it); the handler runs once. One catch-up pass then delivers the stored event (added with Step 8.1)
 - [x] A duplicate returns the original result, including the first attempt's events (`replay.p5-retry-after-lost-answer`)
 - [x] A two-step strong saga finishes in one dispatch; same-unit reads see the first versioned save (P18)
 - [x] The three `NestedStrong` scenarios as contract cases (`pipeline.nested-joins-unit-of-work`, `pipeline.nested-conflict-reruns-outer`, `pipeline.nested-mark-in-unit`; P15–P17). Their replay cases (`replay.p15`–`p17`, and `p18`) stay pending for Step 8.7, with the real saga handler
@@ -541,13 +541,13 @@ Files (also edited: `tarotest/cases.go`, which takes the step's cases, and `repl
 ### Phase 8: Catch-up and operations (§18–21, §28.3)
 
 #### Step 8.1: Subscriptions and cron dispatcher
-Files: `subscription_manager.go`, `cron_dispatcher.go`, `catch_up_test.go`
-- [ ] `SubscriptionManager` (§18.2), including `GetLagReport(countLimit)`. `Register` of a name on another stream is `INVALID_CONFIGURATION`
-- [ ] `CronDispatcher`: `Register(handler, stream)`, `CatchUp(ctx, name) CatchUpResult { Processed, DeadLettered, HasMore, Failed }`, `RunAll(ctx)`. `HasMore` is exact (it reads one event past the batch)
-- [ ] It reads raw events and deserializes them one at a time, so an unreadable event is dead-lettered instead of blocking the batch
-- [ ] A retryable error stops the subscription until the next run and counts an attempt. A non-retryable one is dead-lettered and the cursor moves past it. A failed dead-letter write stops the run, so the cursor stays put. A cancelled `ctx` stops the run without counting an attempt
-- [ ] Options: units of work (each event's handler and cursor move commit together), `MaxAttempts(n)`, `BatchSize(n)` (default 100)
-- [ ] Tests on the local provider: batches and `HasMore`, a category stream, a retryable stop and resume, a non-retryable skip, `MaxAttempts`, an unreadable event, units of work, lag report, cancellation. Mutations (unreadable events left to their category; no unit of work) each fail a test
+Files (also edited: `tarotest/cases.go`, which takes the step's four cases, and `replay.p4-commit-out-of-id-order` from Step 8.7, out of the pending list; `pipeline_test.go`, whose P3 replay gains its catch-up pass): `subscription_manager.go`, `cron_dispatcher.go`, `catch_up_test.go`
+- [x] `SubscriptionManager` (§18.2), including `GetLagReport(countLimit)`. `Register` of a name on another stream is `INVALID_CONFIGURATION`
+- [x] `CronDispatcher`: `Register(handler, stream)`, `CatchUp(ctx, name) CatchUpResult { Processed, DeadLettered, HasMore, Failed }`, `RunAll(ctx)`. `HasMore` is exact (it reads one event past the batch)
+- [x] It reads raw events and deserializes them one at a time, so an unreadable event is dead-lettered instead of blocking the batch
+- [x] A retryable error stops the subscription until the next run and counts an attempt. A non-retryable one is dead-lettered and the cursor moves past it. A failed dead-letter write stops the run, so the cursor stays put. A cancelled `ctx` stops the run without counting an attempt
+- [x] Options: units of work (each event's handler and cursor move commit together), `MaxAttempts(n)`, `BatchSize(n)` (default 100). They are `CatchUpUnitsOfWork(newUnit)`, `CatchUpMaxAttempts(n)` and `CatchUpBatchSize(n)`, so the names stay free for the retry policy and the rebuilders. A retryable stop is reported in `CatchUpResult` (`Failed`, `FailedEventID`, `Err`), not returned; the returned error is for a pass that couldn't go on
+- [x] Tests on the local provider: batches and `HasMore`, a category stream, a retryable stop and resume, a non-retryable skip, `MaxAttempts`, an unreadable event, units of work, lag report, cancellation. Mutations (unreadable events left to their category; no unit of work) each fail a test. The position test also replays `replay.p4-commit-out-of-id-order`
 
 #### Step 8.2: Backpressure
 Files: `backpressure.go`, `backpressure_test.go`
