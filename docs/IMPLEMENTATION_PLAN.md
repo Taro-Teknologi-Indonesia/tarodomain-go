@@ -1,6 +1,6 @@
 # Implementation plan: TaroDomain for Go
 
-Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4, 7.1–7.5 and 8.1 are complete). Next, Step 8.2. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
+Status: Phases 0–7 are done (Phase 0's follow-up is the first green CI run; Steps 1.1–4.10, 4.13–4.18, 5.1–5.3, 6.1–6.4, 7.1–7.5, 8.1 and 8.2 are complete). Next, Step 8.3. Written 2026-11-17; revised 2026-12-03 to bring PostgreSQL, the worker, and AWS into scope. Every tool runs in a dev container on Kiri, none on the host (Step 0.3). Targets the [TaroDomain spec v2.0.0](../spec/README.md) at commit `d7ecee8` (the `spec/` submodule; moved from v1.0 at `a9243e3` on 2026-12-03). The [Rust port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust) [plan](https://github.com/Taro-Teknologi-Indonesia/tarodomain-rust/blob/main/docs/IMPLEMENTATION_PLAN.md) records the design problems this plan reuses; it in turn reuses the [Dart port's](https://github.com/Taro-Teknologi-Indonesia/tarodomain-dart).
 
 ## How to use this plan
 
@@ -551,9 +551,10 @@ Files (also edited: `tarotest/cases.go`, which takes the step's four cases, and 
 
 #### Step 8.2: Backpressure
 Files: `backpressure.go`, `backpressure_test.go`
-- [ ] `BackpressureController` (§18.4): one batch from each subscription in turn (name order), a time budget (default 25 s), an event budget (default 10 000), passes per subscription (default 100), a throttle after batches that leave more, and an `OnProgress` callback
-- [ ] A subscription leaves the rotation when it catches up, fails or reaches its pass limit. `StopReason`: `Completed`, `TimeBudget`, `EventBudget`, `PassLimit`
-- [ ] Tests with `ManualClock` and `RecordingSleeper`: each budget stops the run, round-robin order, the pass limit and resuming, the throttle, progress, a failing subscription leaves the rotation
+- [x] `BackpressureController` (§18.4): one batch from each subscription in turn (name order), a time budget (default 25 s), an event budget (default 10 000), passes per subscription (default 100), a throttle after batches that leave more, and an `OnProgress` callback. The options are `BackpressureMaxDuration`, `BackpressureMaxEvents`, `BackpressureMaxPasses`, `BackpressureThrottle` (default none), `BackpressureSleeper` and `OnBackpressureProgress`. Time is read from the `ctx`'s clock (`Now`). The budgets are checked between batches, so a run can pass them by one batch
+- [x] Progress reports the batch, the run's events, elapsed time and rate, and the subscriptions still in the rotation. The remaining events of the batch's subscription are counted only with `BackpressureCountRemaining(limit)`, since that costs a read per batch
+- [x] A subscription leaves the rotation when it catches up, fails or reaches its pass limit. `StopReason`: `Completed`, `TimeBudget`, `EventBudget`, `PassLimit`, plus `Cancelled` for a cancelled `ctx`. A subscription whose `CatchUp` returns an error leaves with the error in its line, and `Run` returns the joined errors
+- [x] Tests with `ManualClock` and `RecordingSleeper`: each budget stops the run, round-robin order, the pass limit and resuming, the throttle, progress, a failing subscription leaves the rotation, an erroring pass, cancellation. Mutations (no pass limit; draining one subscription before the next) each fail a test
 
 #### Step 8.3: Retry policy and dead-letter writer
 Files: `retry_policy.go`, `dead_letter_writer.go`, `retry_policy_test.go`, `dead_letter_writer_test.go`
